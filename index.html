@@ -6,6 +6,8 @@
 <meta name="description" content="POS Menu Manager — menu programming, order taking, kitchen display, inventory and sales reporting for a casino café. Sample data demo.">
 <title>POS Menu Manager</title>
 <link rel="stylesheet" href="style.css">
+<meta name="theme-color" content="#0b1220">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1220'/%3E%3Cpath d='M9 23V9h7a5 5 0 0 1 0 10h-7' stroke='%2338bdf8' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -422,6 +424,12 @@
                 preview, offers merge or replace, and downloads a safety backup of the
                 current data before changing anything. Demo PINs are never stored, so they
                 are never in a backup.</p>
+              <p class="hint">Offline-ready: after the first load the app shell
+                (HTML/CSS/JS) is cached on this device and the app can be installed
+                from the browser. Offline means shell only — menu, sales and checks
+                live in this browser's local storage, with no sync and no
+                multi-device access. The backup JSON above is how data moves
+                between devices.</p>
               <p class="hint">Staff log in with a PIN in the top bar (demo PINs are documented
                 in the project README, not in the app). Guests can browse and build a check;
                 sending to kitchen and payment need Server or Manager;
@@ -449,6 +457,7 @@
     <footer class="footer">
       <p>POS Menu Manager · Sample casino-café data for demonstration only — not Boyd Gaming's actual menu or prices.
         Data is stored locally in your browser.</p>
+      <p id="net-status" role="status">Offline-ready after first load — data stays on this device, no sync.</p>
     </footer>
   </div>
 </div>
@@ -469,5 +478,15 @@
 <div id="print-area" aria-hidden="true"></div>
 
 <script src="app.js"></script>
+<script>
+  // Offline shell (PWA). Relative path keeps the scope inside the
+  // GitHub Pages project subpath. Guarded so file://, the single-file
+  // preview, and browsers without service workers simply skip it.
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch(() => { /* online-only shell */ });
+    });
+  }
+</script>
 </body>
 </html>

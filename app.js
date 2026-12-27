@@ -2266,6 +2266,15 @@ function adjustStock(id, delta) {
 }
 
 /* ---------- 13. Event wiring & init ---------- */
+// Footer connectivity note: offline still works (cached shell +
+// localStorage data), but nothing syncs between devices.
+function renderNetStatus() {
+  const el = $("net-status");
+  if (!el) return;
+  el.textContent = navigator.onLine
+    ? "Online · Offline-ready: the app shell is cached after first load; your data stays in this browser."
+    : "Offline · Working from the cached shell and this device's saved data. Nothing syncs — use a backup file to move data.";
+}
 function bindEvents() {
   document.addEventListener("click", (event) => {
     const el = event.target.closest("[data-action]");
@@ -2386,6 +2395,9 @@ function bindEvents() {
     toast("Settings saved.", "success");
   });
 
+  window.addEventListener("online", renderNetStatus);
+  window.addEventListener("offline", renderNetStatus);
+
   // Clock, happy-hour boundary, kitchen timers
   let lastHappy = happyNow();
   setInterval(() => {
@@ -2403,6 +2415,7 @@ function init() {
   $("set-happy-start").innerHTML = hourOptions;
   $("set-happy-end").innerHTML = hourOptions;
   bindEvents();
+  renderNetStatus();
   seedDemoSalesIfNeeded();
   persist.checks();
   setView("dashboard");

@@ -132,6 +132,25 @@ python3 -m http.server 8000
 
 Deployed as a static site on GitHub Pages.
 
+## Offline / install (PWA)
+
+The site is an installable PWA (`manifest.webmanifest` + `sw.js`, with
+relative `start_url`/`scope` so it works under the GitHub Pages project
+subpath). After the first load, a service worker caches the app shell —
+HTML, CSS, JS, manifest and icons — stale-while-revalidate, so the app
+opens and runs with no network, and shell updates apply on the next
+load. The footer shows whether you are online or working offline.
+
+**Offline means shell only.** There is no server, account, sync, or
+multi-device access: menu, sales, checks and settings live in that one
+browser's `localStorage` on that one device, online or off. Clearing
+site data removes both the cached shell and the data — export a backup
+JSON first (Admin → Data). That backup file is the way to move or
+restore data between devices. The icon is SVG-only, so a few browsers
+may not offer an install prompt even though offline use works — adding
+it to the home screen manually still works where supported. The demo PINs above are still just demo
+gates in your own browser, installed or not.
+
 ## Tests
 
 The pure logic (pricing, happy hour, outlets, CSV, legacy-record
@@ -154,6 +173,8 @@ and pull request with Node 20.
   per view, pure pricing/analytics/CSV modules that are unit-testable
   in Node (`module.exports` guard at the end of `app.js`)
 - Inline SVG icon set; printable receipt and Z-report via print CSS
+- Installable PWA: web app manifest + service worker precaching the
+  shell for offline use (data itself stays in `localStorage`)
 - Accessible labels, visible focus states, skip links, 44px touch
   targets, and a keyboard-operable order flow: arrow keys move through
   the item grid (Enter adds, `F` toggles favorite), check tabs support
