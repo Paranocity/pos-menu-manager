@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>POS Menu Manager</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>POS Menu Manager</h1>
+  <p>Add, edit, search, and export restaurant menu items — like programming a digital POS menu.</p>
+</header>
+
+<main>
+  <section class="card">
+    <h2 id="form-title">Add Menu Item</h2>
+    <form id="item-form">
+      <input type="hidden" id="item-id">
+      <label>Item name
+        <input id="name" required placeholder="e.g. Cheeseburger">
+      </label>
+      <label>Category
+        <select id="category">
+          <option>Appetizers</option>
+          <option>Entrees</option>
+          <option>Sides</option>
+          <option>Drinks</option>
+          <option>Desserts</option>
+        </select>
+      </label>
+      <label>Price ($)
+        <input id="price" type="number" step="0.01" min="0" required placeholder="12.99">
+      </label>
+      <label>SKU / PLU
+        <input id="sku" placeholder="e.g. ENT-001">
+      </label>
+      <label class="check">
+        <input id="available" type="checkbox" checked> Available
+      </label>
+      <div class="row">
+        <button type="submit" id="save-btn">Add Item</button>
+        <button type="button" id="cancel-btn" class="secondary" hidden>Cancel Edit</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="row space">
+      <h2>Menu Items <span id="count"></span></h2>
+      <div class="row">
+        <button id="export-btn" class="secondary">Export CSV</button>
+        <button id="reset-btn" class="secondary">Reset Sample Data</button>
+      </div>
+    </div>
+    <div class="row">
+      <input id="search" placeholder="Search name, category, or SKU...">
+      <select id="filter-category">
+        <option value="">All categories</option>
+        <option>Appetizers</option>
+        <option>Entrees</option>
+        <option>Sides</option>
+        <option>Drinks</option>
+        <option>Desserts</option>
+      </select>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Category</th><th>Price</th><th>SKU</th><th>Status</th><th>Actions</th></tr>
+      </thead>
+      <tbody id="items-body"></tbody>
+    </table>
+    <p id="empty" hidden>No items match. Add one above or clear your search.</p>
+    <p class="muted" id="summary"></p>
+  </section>
+</main>
+
+<footer><p>Built by Binyam Dirar — POS / digital menu experience, Boyd Gaming.</p></footer>
+<script src="app.js"></script>
+</body>
+</html>
