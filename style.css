@@ -32,3 +32,26 @@ th, td { overflow-wrap: break-word; }
   th:nth-child(4), td:nth-child(4) { display: none; }
   td button { display: block; width: 100%; margin-bottom: 6px; }
 }
+
+/* Vibrant white / blue / black theme */
+body { background: linear-gradient(160deg, #ffffff 0%, #dbeafe 45%, #93c5fd 100%); color: #0a0a0a; min-height: 100vh; }
+header { background: linear-gradient(90deg, #000000, #1d4ed8, #38bdf8); color: #fff; border-radius: 0 0 18px 18px; box-shadow: 0 8px 24px rgba(29,78,216,.35); }
+header h1 { color: #fff; letter-spacing: .5px; }
+header p, .muted { color: #dbeafe; }
+.card { background: #ffffff; border: 2px solid #0a0a0a; border-radius: 16px; box-shadow: 6px 6px 0 #2563eb; }
+.card h2 { color: #1d4ed8; border-bottom: 3px solid #38bdf8; padding-bottom: 8px; }
+label { color: #111; font-weight: 600; }
+input, select { background: #eff6ff; color: #0a0a0a; border: 2px solid #2563eb; }
+input:focus, select:focus { outline: 3px solid #38bdf8; border-color: #000; }
+button { background: linear-gradient(90deg, #2563eb, #38bdf8); color: #fff; box-shadow: 0 4px 12px rgba(37,99,235,.4); }
+button:hover { background: linear-gradient(90deg, #000, #2563eb); }
+button.secondary { background: #0a0a0a; color: #fff; }
+button.secondary:hover { background: #1d4ed8; }
+table { background: #fff; }
+th { background: #0a0a0a; color: #fff; }
+th, td { border-bottom: 1px solid #bfdbfe; }
+tbody tr:nth-child(even) { background: #eff6ff; }
+tbody tr:hover { background: #dbeafe; }
+.badge.on { background: #2563eb; color: #fff; }
+.badge.off { background: #000; color: #7dd3fc; }
+footer { color: #1e3a8a; font-weight: 600; }
