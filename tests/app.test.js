@@ -13,7 +13,7 @@ const {
   SAMPLE, DEFAULT_SETTINGS, round2, clamp, money, escapeHtml,
   store, isRecord, asArray, normalizeSettings,
   normalizeItem, normalizeSale, normalizeAudit, normalizeCheck, normalizeTicket,
-  isHappyHour, priceFor, parseModifiers, computeTotals, summarize,
+  isHappyHour, priceFor, parseModifiers, computeTotals, summarize, reportingMetrics,
   parseCSV, toCSV, buildDemoSales,
 } = app;
 
@@ -366,6 +366,97 @@ test("summarize aggregates modern and legacy sales together", () => {
   assert.deepEqual(sum.payments.Card, { count: 1, amount: 38.06 });
   assert.deepEqual(sum.payments.Unknown, { count: 1, amount: 20 });
   assert.equal(sum.byHour[12], 58.06);
+});
+
+/* ---------- reportingMetrics: only stored-field metrics ---------- */
+
+const metricSales = () => [
+  { // discounted, voided, split, modifiers, steakhouse, server Alex
+    id: "a", at: "2026-12-27T18:00:00", total: 110, subtotal: 100, discount: 10,
+    tax: 7.54, tip: 18, voidTotal: 25, comped: false, guests: 4, split: 2,
+    outlet: "steakhouse", server: "Alex", payment: { method: "Card" },
+    lines: [
+      { name: "Ribeye", category: "Entrees", station: "Grill", qty: 2, unitPrice: 40, mods: ["Medium rare"] },
+      { name: "Wine", category: "Drinks", station: "Bar", qty: 2, unitPrice: 10, mods: [] },
+    ],
+  },
+  { // comped: discount == subtotal, no tip base
+    id: "b", at: "2026-12-27T19:00:00", total: 0, subtotal: 50, discount: 50,
+    tax: 0, tip: 0, voidTotal: 0, comped: true, guests: 2, split: 1,
+    outlet: "cafe", server: "", payment: { method: "Cash" },
+    lines: [{ name: "Burger", category: "Entrees", station: "Grill", qty: 1, unitPrice: 50, mods: ["Add cheese +1.50"] }],
+  },
+  { // plain check, guests not recorded
+    id: "c", at: "2026-12-27T20:00:00", total: 55, subtotal: 50, discount: 0,
+    tax: 4.19, tip: 9, voidTotal: 0, comped: false, split: 1,
+    outlet: "cafe", server: "Alex", payment: { method: "Card" },
+    lines: [{ name: "Fries", category: "Sides", station: "Fryer", qty: 5, unitPrice: 10, mods: [] }],
+  },
+];
+
+test("reportingMetrics computes void/comp/discount/tip rates from stored fields", () => {
+  const m = reportingMetrics(metricSales());
+  assert.equal(m.checks, 3);
+  assert.equal(m.legacyExcluded, 0);
+  assert.equal(m.grossSubtotal, 200);
+  assert.equal(m.voidAmount, 25);
+  assert.equal(m.voidRate, 0.1111); // 25 / (200 + 25)
+  assert.equal(m.voidCheckRate, 0.3333);
+  assert.equal(m.compChecks, 1);
+  assert.equal(m.compRate, 0.3333);
+  assert.equal(m.compAmount, 50);
+  assert.equal(m.compAmountRate, 0.25); // 50 / 200 gross
+  // Discount rate excludes the comp: 10 / (100 + 50) non-comp gross.
+  assert.equal(m.discountAmount, 10);
+  assert.equal(m.discountChecks, 1);
+  assert.equal(m.discountRate, 0.0667);
+  // Tip rate on discounted subtotal: 27 / (90 + 0 + 50).
+  assert.equal(m.tips, 27);
+  assert.equal(m.tipRate, 0.1929);
+  assert.equal(m.splitChecks, 1);
+  assert.equal(m.splitRate, 0.3333);
+});
+
+test("reportingMetrics guests, modifier attach and mix exclude missing data honestly", () => {
+  const m = reportingMetrics(metricSales());
+  // Guests recorded on 2 of 3 checks: avg party 6/2, revenue/guest 110/6.
+  assert.equal(m.guestChecks, 2);
+  assert.equal(m.avgPartySize, 3);
+  assert.equal(m.revenuePerGuest, 18.33);
+  // 10 items sold, 3 with modifiers (2 ribeye + 1 burger).
+  assert.equal(m.itemsSold, 10);
+  assert.equal(m.itemsWithMods, 3);
+  assert.equal(m.modifierAttachRate, 0.3);
+  assert.equal(m.topModifiers["Medium rare"], 2);
+  assert.deepEqual(m.byOutlet.steakhouse, { checks: 1, revenue: 110 });
+  assert.deepEqual(m.byOutlet.cafe, { checks: 2, revenue: 55 });
+  assert.deepEqual(m.byStation.Grill, { items: 3, revenue: 130 });
+  assert.deepEqual(m.byStation.Bar, { items: 2, revenue: 20 });
+  assert.deepEqual(m.byStation.Fryer, { items: 5, revenue: 50 });
+  assert.deepEqual(m.byServer.Alex, { checks: 2, revenue: 165, tips: 27 });
+  assert.deepEqual(m.byServer.Unspecified, { checks: 1, revenue: 0, tips: 0 });
+});
+
+test("reportingMetrics excludes legacy records and counts them", () => {
+  const legacy = normalizeSale({ total: 999, items: ["Cheeseburger"], at: "2026-12-27T12:00:00" });
+  const m = reportingMetrics([...metricSales(), legacy]);
+  assert.equal(m.checks, 3); // legacy revenue/fields never enter the rates
+  assert.equal(m.legacyExcluded, 1);
+  assert.equal(m.grossSubtotal, 200);
+  assert.equal(m.revenue, 165);
+});
+
+test("reportingMetrics of no (or only legacy) sales is zeroes, never NaN", () => {
+  for (const sales of [[], [normalizeSale({ total: 20, items: ["Soda"] })]]) {
+    const m = reportingMetrics(sales);
+    assert.equal(m.checks, 0);
+    for (const key of ["voidRate", "compRate", "discountRate", "tipRate",
+      "avgPartySize", "revenuePerGuest", "modifierAttachRate", "splitRate"]) {
+      assert.equal(m[key], 0, key);
+    }
+    assert.deepEqual(m.byOutlet, {});
+    assert.deepEqual(m.byStation, {});
+  }
 });
 
 test("summarize of no sales is all zeroes", () => {

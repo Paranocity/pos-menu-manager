@@ -52,8 +52,14 @@ README — the app UI itself never prints them.
   the new items.
 - **Reports** — today / all-time analytics: revenue, average check,
   items per check, tax, tips, discounts, comps and voids, revenue by
-  category, hourly sales, top movers, payment mix — plus a printable
-  end-of-day **Z-report** and manager Z-out that archives the period.
+  category, hourly sales, top movers, payment mix — plus rates computed
+  from stored check fields (recorded manager-void rate, comp rate,
+  discount and tip rates, modifier attach, party size / revenue per
+  guest, split rate) and outlet / station / server mix, each labelled
+  with its basis. Station prep times are not shown: tickets don't store
+  per-status timestamps, so they can't be computed honestly yet. Also a
+  printable end-of-day **Z-report** and manager Z-out that archives the
+  period.
 - **Admin** — settings (tax rate, happy-hour window and discount,
   low-stock threshold), inventory with restock controls and a reorder
   list export, menu CSV import/export, sales CSV export, and the audit

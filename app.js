@@ -426,6 +426,88 @@ function summarize(sales) {
 const topEntries = (obj, limit = 6) =>
   Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, limit);
 
+/* Deeper report metrics, computed ONLY from fields actually stored on
+   modern sale records (see pos-reporting-feasibility notes):
+   - Legacy records are excluded (their subtotal/discount/tax/tip are
+     null and outlet was defaulted, not recorded); the excluded count
+     is returned so the UI can label it.
+   - Voids are "recorded manager voids": voidTotal only accumulates
+     the manager Void-last action, not line removals.
+   - Modifier attach rate only: modifier revenue is not separable
+     because line unitPrice already includes modifier extras.
+   - No station/ticket times: tickets store no per-status timestamps,
+     so no prep-time metric is computed or estimated here. */
+function reportingMetrics(sales) {
+  const modern = sales.filter((s) => !s.legacy && s.subtotal !== null && s.subtotal !== undefined);
+  const m = {
+    checks: modern.length,
+    legacyExcluded: sales.length - modern.length,
+    grossSubtotal: 0, revenue: 0,
+    voidAmount: 0, voidChecks: 0,
+    compChecks: 0, compAmount: 0,
+    discountChecks: 0, discountAmount: 0, nonCompGross: 0,
+    tips: 0, tipBase: 0,
+    guests: 0, guestChecks: 0, guestRevenue: 0,
+    splitChecks: 0,
+    itemsSold: 0, itemsWithMods: 0, topModifiers: {},
+    byOutlet: {}, byServer: {}, byStation: {},
+  };
+  for (const sale of modern) {
+    const subtotal = sale.subtotal || 0;
+    const discount = sale.discount || 0;
+    m.grossSubtotal += subtotal;
+    m.revenue += sale.total || 0;
+    if ((sale.voidTotal || 0) > 0) { m.voidAmount += sale.voidTotal; m.voidChecks += 1; }
+    if (sale.comped) { m.compChecks += 1; m.compAmount += discount; }
+    else {
+      m.nonCompGross += subtotal;
+      if (discount > 0) { m.discountChecks += 1; m.discountAmount += discount; }
+    }
+    m.tips += sale.tip || 0;
+    m.tipBase += subtotal - discount;
+    if (Number(sale.guests) > 0) {
+      m.guests += Number(sale.guests); m.guestChecks += 1; m.guestRevenue += sale.total || 0;
+    }
+    if ((sale.split || 1) > 1) m.splitChecks += 1;
+    const outlet = m.byOutlet[sale.outlet || "cafe"] ??= { checks: 0, revenue: 0 };
+    outlet.checks += 1; outlet.revenue += sale.total || 0;
+    const server = m.byServer[sale.server || "Unspecified"] ??= { checks: 0, revenue: 0, tips: 0 };
+    server.checks += 1; server.revenue += sale.total || 0; server.tips += sale.tip || 0;
+    for (const line of sale.lines || []) {
+      const qty = line.qty || 1;
+      m.itemsSold += qty;
+      const mods = Array.isArray(line.mods) ? line.mods : [];
+      if (mods.length) m.itemsWithMods += qty;
+      mods.forEach((label) => { m.topModifiers[label] = (m.topModifiers[label] || 0) + qty; });
+      if (line.unitPrice !== null && line.unitPrice !== undefined) {
+        const station = m.byStation[line.station || "Uncategorized"] ??= { items: 0, revenue: 0 };
+        station.items += qty; station.revenue += line.unitPrice * qty;
+      }
+    }
+  }
+  const rate = (num, den) => (den > 0 ? Math.round((num / den) * 10000) / 10000 : 0);
+  m.grossSubtotal = round2(m.grossSubtotal);
+  m.revenue = round2(m.revenue);
+  m.voidAmount = round2(m.voidAmount);
+  m.compAmount = round2(m.compAmount);
+  m.discountAmount = round2(m.discountAmount);
+  m.tips = round2(m.tips);
+  m.voidRate = rate(m.voidAmount, m.grossSubtotal + m.voidAmount);
+  m.voidCheckRate = rate(m.voidChecks, m.checks);
+  m.compRate = rate(m.compChecks, m.checks);
+  m.compAmountRate = rate(m.compAmount, m.grossSubtotal);
+  m.discountRate = rate(m.discountAmount, m.nonCompGross);
+  m.tipRate = rate(m.tips, m.tipBase);
+  m.avgPartySize = m.guestChecks ? Math.round((m.guests / m.guestChecks) * 10) / 10 : 0;
+  m.revenuePerGuest = m.guests ? round2(m.guestRevenue / m.guests) : 0;
+  m.splitRate = rate(m.splitChecks, m.checks);
+  m.modifierAttachRate = rate(m.itemsWithMods, m.itemsSold);
+  Object.values(m.byOutlet).forEach((o) => { o.revenue = round2(o.revenue); });
+  Object.values(m.byServer).forEach((o) => { o.revenue = round2(o.revenue); o.tips = round2(o.tips); });
+  Object.values(m.byStation).forEach((o) => { o.revenue = round2(o.revenue); });
+  return m;
+}
+
 
 /* ----- Demo sales seeding -----
    First load only: if there are no closed checks at all and the demo
@@ -1028,8 +1110,49 @@ function renderReports() {
     </div>`
     : emptyState("No payments yet", "Close a check to see the payment mix.", "i-chart");
 
+  renderReportMetrics(scoped, demoCount);
   renderZReport();
   restoreFocus(_focus);
+}
+
+/* Deeper metrics from stored check fields only, labelled with their
+   basis. Station/prep times are deliberately absent: tickets store
+   no per-status timestamps, so they cannot be computed honestly. */
+function renderReportMetrics(scoped, demoCount) {
+  const m = reportingMetrics(scoped);
+  const pct = (r) => `${(r * 100).toFixed(1)}%`;
+  if (!m.checks) {
+    const empty = emptyState("No detailed check data in range",
+      "Rates and mix need modern closed checks; legacy records don't store the fields.", "i-chart");
+    $("report-rates").innerHTML = empty;
+    $("report-mix").innerHTML = empty;
+    return;
+  }
+  const topMod = topEntries(m.topModifiers, 1)[0];
+  $("report-rates").innerHTML = `<div class="stat-rows">
+    <div class="stat-row"><span>Recorded voids (manager “Void last”)</span><b>${money(m.voidAmount)} · ${pct(m.voidRate)} of gross · ${pct(m.voidCheckRate)} of checks</b></div>
+    <div class="stat-row"><span>Comps</span><b>${m.compChecks} check${m.compChecks === 1 ? "" : "s"} · ${pct(m.compRate)} of checks · ${money(m.compAmount)} (${pct(m.compAmountRate)} of gross)</b></div>
+    <div class="stat-row"><span>Discounts (excl. comps)</span><b>${money(m.discountAmount)} · ${pct(m.discountRate)} of non-comp gross · ${m.discountChecks} checks</b></div>
+    <div class="stat-row"><span>Tip rate</span><b>${pct(m.tipRate)} of discounted subtotal</b></div>
+    <div class="stat-row"><span>Modifier attach</span><b>${pct(m.modifierAttachRate)} of items${topMod ? ` · top: ${escapeHtml(topMod[0])} × ${topMod[1]}` : ""}</b></div>
+    <div class="stat-row"><span>Split checks</span><b>${m.splitChecks} · ${pct(m.splitRate)} of checks</b></div>
+    <div class="stat-row"><span>Party size</span><b>${m.avgPartySize} avg guests · ${money(m.revenuePerGuest)} revenue per guest</b></div>
+    </div>
+    <p class="hint" style="margin-top:10px">Based on ${m.checks} detailed check${m.checks === 1 ? "" : "s"} in range${m.legacyExcluded ? `; ${m.legacyExcluded} legacy check${m.legacyExcluded === 1 ? "" : "s"} excluded (fields not stored)` : ""}${demoCount ? "; includes demo sample checks" : ""}.
+    Voids count only recorded manager voids — line removals aren't captured as voids.
+    No station/prep times are shown: tickets don't store per-status timestamps yet.</p>`;
+
+  const mixRows = (title, entries, format) => entries.length ? `
+    <h3 style="margin:14px 0 4px;font-size:14.5px">${title}</h3>
+    <div class="stat-rows">${entries.map(format).join("")}</div>` : "";
+  $("report-mix").innerHTML =
+    mixRows("By outlet", Object.entries(m.byOutlet).sort((a, b) => b[1].revenue - a[1].revenue),
+      ([key, o]) => `<div class="stat-row"><span>${escapeHtml(OUTLETS[key]?.label || key)} · ${o.checks} checks</span><b>${money(o.revenue)} · ${money(o.checks ? o.revenue / o.checks : 0)} avg</b></div>`)
+    + mixRows("By station (items fired to station)", Object.entries(m.byStation).sort((a, b) => b[1].revenue - a[1].revenue),
+      ([station, o]) => `<div class="stat-row"><span>${escapeHtml(station)} · ${o.items} items</span><b>${money(o.revenue)}</b></div>`)
+    + mixRows("By server", Object.entries(m.byServer).sort((a, b) => b[1].revenue - a[1].revenue).slice(0, 5),
+      ([server, o]) => `<div class="stat-row"><span>${escapeHtml(server)} · ${o.checks} checks</span><b>${money(o.revenue)} · ${money(o.tips)} tips</b></div>`)
+    + `<p class="hint" style="margin-top:10px">Combo meals are stored as one Grill line, so their items and revenue attribute to Grill. Blank server names group as “Unspecified”.</p>`;
 }
 
 function zPeriodSales() {
@@ -2046,7 +2169,7 @@ if (typeof module !== "undefined" && module.exports) {
     SAMPLE, DEFAULT_SETTINGS, round2, clamp, money, escapeHtml,
     store, isRecord, asArray, normalizeSettings,
     normalizeItem, normalizeSale, normalizeAudit, normalizeCheck, normalizeTicket,
-    isHappyHour, priceFor, parseModifiers, computeTotals, summarize,
+    isHappyHour, priceFor, parseModifiers, computeTotals, summarize, reportingMetrics,
     parseCSV, toCSV, buildDemoSales,
   };
 }
