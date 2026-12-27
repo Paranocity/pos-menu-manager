@@ -84,6 +84,59 @@
     <p id="empty" hidden>No items match. Add one above or clear your search.</p>
     <p class="muted" id="summary"></p>
   </section>
+
+  <section class="card" id="pos-card">
+    <h2>Order Taking</h2>
+    <div class="row">
+      <label>Outlet
+        <select id="outlet"><option value="1">Café</option><option value="1.15">Steakhouse (+15%)</option><option value="0.9">Bar Happy Menu (-10%)</option></select>
+      </label>
+      <label>Staff PIN (1234 server / 9999 manager)
+        <input id="pin" type="password" inputmode="numeric" placeholder="PIN">
+      </label>
+      <button type="button" id="login-btn">Log In</button>
+      <span id="role" class="badge on">Guest</span>
+      <span id="happy" class="badge off">Happy Hour OFF</span>
+      <button type="button" id="happy-btn" class="secondary">Toggle Happy Hour</button>
+    </div>
+    <div class="row">
+      <button type="button" class="secondary combo" data-combo="Burger Combo|Cheeseburger,French Fries,Soda|19.99">Burger Combo $19.99</button>
+      <button type="button" class="secondary combo" data-combo="Steak Dinner Combo|Ribeye Steak,Mashed Potatoes,House Wine|44.99">Steak Dinner Combo $44.99</button>
+      <button type="button" class="secondary combo" data-combo="Breakfast Combo|Pancakes,Coffee,Orange Juice|15.99">Breakfast Combo $15.99</button>
+    </div>
+    <div id="modifier-picker"></div>
+    <h3>Guest Check</h3>
+    <div id="check"></div>
+    <div class="row">
+      <label>Tip % <select id="tip"><option>0</option><option>15</option><option selected>18</option><option>20</option><option>25</option></select></label>
+      <label>Discount % <input id="discount" type="number" min="0" max="100" value="0"></label>
+      <label>Split check <input id="split" type="number" min="1" value="1"></label>
+    </div>
+    <p id="totals" class="totals"></p>
+    <div class="row">
+      <button type="button" id="pay-btn">Pay &amp; Close Check</button>
+      <button type="button" id="print-btn" class="secondary">Print Receipt</button>
+      <button type="button" id="clear-check" class="secondary">Clear Check</button>
+    </div>
+    <pre id="receipt"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Kitchen Routing</h2>
+    <div id="kitchen"></div>
+  </section>
+
+  <section class="card">
+    <h2>Inventory &amp; Reports</h2>
+    <div id="inventory"></div>
+    <h3>Sales Report</h3>
+    <div id="report"></div>
+    <div class="row">
+      <label>Import menu CSV <input id="import" type="file" accept=".csv"></label>
+    </div>
+    <h3>Audit Log</h3>
+    <div id="audit"></div>
+  </section>
 </main>
 
 <footer><p>Built by Binyam Dirar — POS / digital menu experience, Boyd Gaming.</p></footer>

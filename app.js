@@ -57,7 +57,7 @@ const SAMPLE = [
   { id: 55, name: "Bloody Mary", category: "Drinks", price: 11.99, sku: "DRK-008", available: true },
 ];
 
-const KEY = "pos-menu-items-v3";
+const KEY = "pos-menu-items-v4";
 const DEFAULT_MODIFIERS = {
   Entrees: "Add cheese +1.50, No onions, Extra sauce +0.75",
   Breakfast: "Eggs scrambled, Eggs over easy, Extra bacon +3.00",
@@ -66,7 +66,8 @@ const DEFAULT_MODIFIERS = {
   Drinks: "No ice, Extra ice, Refill",
   Desserts: "Add ice cream +2.50, Warm it up",
 };
-let items = load().map(i => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", ...i }));
+const STATIONS = { Entrees:"Grill", Breakfast:"Grill", Appetizers:"Fryer", Sides:"Fryer", Drinks:"Bar", Desserts:"Pantry" };
+let items = load().map((i,idx) => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", station: STATIONS[i.category] || "Grill", stock: 5 + ((idx*7) % 40), ...i }));
 
 const $ = (id) => document.getElementById(id);
 const form = $("item-form");
@@ -99,13 +100,13 @@ function render() {
 
   $("items-body").innerHTML = visible.map((item) => `
     <tr>
-      <td>${escapeHtml(item.name)}${item.modifiers ? `<div class="mods">${escapeHtml(item.modifiers)}</div>` : ""}</td>
+      <td>${escapeHtml(item.name)}${item.modifiers ? `<div class="mods">${escapeHtml(item.modifiers)}</div>` : ""}<div class="mods">${escapeHtml(item.station||"")} • Stock ${item.stock ?? "-"}</div></td>
       <td>${escapeHtml(item.category)}</td>
       <td>${money(item.price)}</td>
       <td>${escapeHtml(item.sku || "-")}</td>
       <td><span class="badge ${item.available ? "on" : "off"}">${item.available ? "Available" : "86'd"}</span></td>
       <td>
-        <button class="small secondary" onclick="editItem(${item.id})">Edit</button>
+        <button class="small" onclick="addToCheck(${item.id})">Add</button><button class="small secondary" onclick="editItem(${item.id})">Edit</button>
         <button class="small secondary" onclick="toggleItem(${item.id})">${item.available ? "86" : "Restore"}</button>
         <button class="small secondary" onclick="deleteItem(${item.id})">Delete</button>
       </td>
@@ -158,6 +159,8 @@ form.addEventListener("submit", (event) => {
   if (!data.name || Number.isNaN(data.price)) return;
 
   if (id) {
+    const before = items.find(i => i.id === Number(id));
+    if (before && before.price !== data.price) audit(`Price change: ${data.name} ${money(before.price)} -> ${money(data.price)}`);
     items = items.map((item) => item.id === Number(id) ? { ...item, ...data } : item);
   } else {
     items.push({ id: Date.now(), ...data });
@@ -212,7 +215,7 @@ $("filter-category").addEventListener("change", render);
 
 $("reset-btn").addEventListener("click", () => {
   if (!confirm("Reset to the sample menu?")) return;
-  items = SAMPLE.map(i => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", ...i }));
+  items = SAMPLE.map((i,idx) => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", station: STATIONS[i.category] || "Grill", stock: 5 + ((idx*7) % 40), ...i }));
   save();
   resetForm();
   render();
@@ -230,3 +233,97 @@ $("export-btn").addEventListener("click", () => {
 });
 
 render();
+
+// ===== Advanced POS: orders, happy hour, kitchen, inventory, reports =====
+let check = [], role = "Guest", happyOverride = null;
+let sales = JSON.parse(localStorage.getItem("pos-sales") || "[]");
+let auditLog = JSON.parse(localStorage.getItem("pos-audit") || "[]");
+function audit(msg){ auditLog.unshift(`${new Date().toLocaleString()} — ${role}: ${msg}`); auditLog=auditLog.slice(0,30); localStorage.setItem("pos-audit", JSON.stringify(auditLog)); renderExtras(); }
+function happyOn(){ if(happyOverride!==null) return happyOverride; const h=new Date().getHours(); return h>=16 && h<18; }
+function priceFor(item){ let p=item.price*Number(document.getElementById("outlet").value); if(happyOn() && ["Drinks","Appetizers"].includes(item.category)) p*=0.75; return Math.round(p*100)/100; }
+window.addToCheck=function(id){
+  const item=items.find(i=>i.id===id); if(!item||!item.available) return alert("Item is 86'd");
+  const mods=(item.modifiers||"").split(",").map(s=>s.trim()).filter(Boolean);
+  const picker=document.getElementById("modifier-picker");
+  picker.innerHTML=`<h3>Add ${escapeHtml(item.name)} — ${money(priceFor(item))}</h3>`+
+    mods.map((m,i)=>`<label class="check"><input type="checkbox" class="mod-check" value="${escapeHtml(m)}"> ${escapeHtml(m)}</label>`).join("")+
+    `<div class="row"><button type="button" id="confirm-add">Add to Check</button></div>`;
+  picker.scrollIntoView({behavior:"smooth"});
+  document.getElementById("confirm-add").onclick=()=>{
+    const chosen=[...document.querySelectorAll(".mod-check:checked")].map(c=>c.value);
+    const extra=chosen.reduce((s,m)=>{const n=parseFloat((m.match(/\+([0-9.]+)/)||[])[1]);return s+(isNaN(n)?0:n);},0);
+    check.push({name:item.name, category:item.category, station:item.station, price:priceFor(item)+extra, mods:chosen, itemId:item.id});
+    picker.innerHTML=""; renderExtras();
+  };
+};
+function totals(){
+  const sub=check.reduce((s,c)=>s+c.price,0);
+  const disc=sub*Number(document.getElementById("discount").value||0)/100;
+  const tax=(sub-disc)*0.08375, tip=(sub-disc)*Number(document.getElementById("tip").value)/100;
+  return {sub,disc,tax,tip,total:sub-disc+tax+tip};
+}
+function renderExtras(){
+  document.getElementById("happy").textContent=happyOn()?"Happy Hour ON (-25% drinks/apps)":"Happy Hour OFF";
+  document.getElementById("happy").className="badge "+(happyOn()?"on":"off");
+  document.getElementById("role").textContent=role;
+  document.getElementById("check").innerHTML=check.length?check.map((c,i)=>
+    `<div class="check-row"><span>${escapeHtml(c.name)}${c.mods.length?`<div class="mods">${escapeHtml(c.mods.join(", "))}</div>`:""}</span><b>${money(c.price)}</b><button class="small secondary" onclick="removeCheck(${i})">Remove</button></div>`).join("")
+    :"<p class='muted'>No items yet — tap Add on a menu item.</p>";
+  const t=totals(), split=Math.max(1,Number(document.getElementById("split").value||1));
+  document.getElementById("totals").innerHTML=`Subtotal ${money(t.sub)} • Discount -${money(t.disc)} • Tax (8.375%) ${money(t.tax)} • Tip ${money(t.tip)}<br><b>Total ${money(t.total)}</b>${split>1?` • Per person ${money(t.total/split)}`:""}`;
+  const stations={}; check.forEach(c=>{(stations[c.station]=stations[c.station]||[]).push(c.name);});
+  document.getElementById("kitchen").innerHTML=Object.keys(stations).length?Object.entries(stations).map(([s,names])=>`<p><b>${escapeHtml(s)}:</b> ${names.map(escapeHtml).join(", ")}</p>`).join(""):"<p class='muted'>Kitchen tickets appear here when items are added to a check.</p>";
+  const low=items.filter(i=>(i.stock??99)<=8);
+  document.getElementById("inventory").innerHTML=low.length?`<p><b>Low stock:</b> ${low.map(i=>`${escapeHtml(i.name)} (${i.stock})`).join(", ")}</p>`:"<p>Inventory healthy — no low-stock items.</p>";
+  const rev=sales.reduce((s,o)=>s+o.total,0), counts={};
+  sales.forEach(o=>o.items.forEach(n=>counts[n]=(counts[n]||0)+1));
+  const best=Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,5);
+  document.getElementById("report").innerHTML=`<p>Checks closed: ${sales.length} • Revenue: ${money(rev)}</p>`+(best.length?`<p>Best sellers: ${best.map(([n,c])=>`${escapeHtml(n)} x${c}`).join(", ")}</p>`:"<p class='muted'>Close a check to start sales reporting.</p>");
+  document.getElementById("audit").innerHTML=auditLog.length?auditLog.map(a=>`<div class="mods">${escapeHtml(a)}</div>`).join(""):"<p class='muted'>Price changes and manager actions will log here.</p>";
+}
+window.removeCheck=function(i){check.splice(i,1);renderExtras();};
+document.getElementById("login-btn").onclick=()=>{
+  const pin=document.getElementById("pin").value;
+  role=pin==="9999"?"Manager":pin==="1234"?"Server":"Guest";
+  audit(`Logged in as ${role}`); renderExtras();
+};
+document.getElementById("happy-btn").onclick=()=>{happyOverride=!happyOn();audit(`Happy hour ${happyOverride?"ON":"OFF"} (manual)`);renderExtras();};
+document.querySelectorAll(".combo").forEach(b=>b.onclick=()=>{
+  const [name,names,price]=b.dataset.combo.split("|");
+  check.push({name,category:"Combo",station:"Grill",price:Number(price),mods:names.split(","),itemId:null}); renderExtras();
+});
+["tip","discount","split","outlet"].forEach(id=>document.getElementById(id).addEventListener("change",renderExtras));
+document.getElementById("clear-check").onclick=()=>{check=[];renderExtras();};
+document.getElementById("pay-btn").onclick=()=>{
+  if(!check.length) return alert("Check is empty");
+  const t=totals();
+  check.forEach(c=>{const it=items.find(i=>i.id===c.itemId); if(it){it.stock=Math.max(0,(it.stock??0)-1); if(it.stock===0){it.available=false;audit(`Auto-86: ${it.name} out of stock`);}}});
+  sales.push({total:t.total,items:check.map(c=>c.name),at:new Date().toISOString()});
+  localStorage.setItem("pos-sales",JSON.stringify(sales)); save();
+  document.getElementById("receipt").textContent=receiptText(t);
+  audit(`Closed check ${money(t.total)}`); check=[]; render(); renderExtras();
+};
+function receiptText(t){
+  return `POS MENU MANAGER\n${new Date().toLocaleString()}\n--------------------------\n`+
+  check.map(c=>`${c.name}  ${money(c.price)}${c.mods.length?"\n  "+c.mods.join(", "):""}`).join("\n")+
+  `\n--------------------------\nSubtotal ${money(t.sub)}\nTax ${money(t.tax)}\nTip ${money(t.tip)}\nTOTAL ${money(t.total)}\nThank you!`;
+}
+document.getElementById("print-btn").onclick=()=>{
+  document.getElementById("receipt").textContent=receiptText(totals()); window.print();
+};
+document.getElementById("import").addEventListener("change",e=>{
+  const file=e.target.files[0]; if(!file) return;
+  file.text().then(text=>{
+    const lines=text.trim().split(/\r?\n/).slice(1);
+    let added=0;
+    lines.forEach(line=>{
+      const cells=line.split(",").map(c=>c.replace(/^"|"$/g,"").trim());
+      if(cells[0]&&!isNaN(parseFloat(cells[2]))){
+        items.push({id:Date.now()+added,name:cells[0],category:cells[1]||"Entrees",price:parseFloat(cells[2]),sku:(cells[3]||"").toUpperCase(),available:(cells[4]||"Yes")!=="No",modifiers:cells[5]||"",station:STATIONS[cells[1]]||"Grill",stock:20}); added++;
+      }
+    });
+    save(); audit(`Imported ${added} menu items from CSV`); render(); renderExtras(); alert(`Imported ${added} items`);
+  });
+});
+renderExtras();
+
