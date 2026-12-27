@@ -438,7 +438,7 @@ label.check { flex-direction: row; align-items: center; gap: 9px; font-weight: 6
   color: var(--blue-700);
 }
 .item-icon .icon { width: 21px; height: 21px; }
-.item-card .item-title { font-weight: 700; font-size: 14.5px; line-height: 1.3; padding-right: 42px; overflow-wrap: anywhere; }
+.item-card .item-title { font-weight: 700; font-size: 14.5px; line-height: 1.3; padding-right: 42px; min-width: 0; overflow-wrap: normal; word-break: normal; hyphens: none; }
 /* Card is a native button; the favorite toggle is a sibling overlay
    (interactive elements must not nest). */
 .item-card-wrap { position: relative; display: flex; }
@@ -476,8 +476,8 @@ label.check { flex-direction: row; align-items: center; gap: 9px; font-weight: 6
 .check-meta { display: grid; grid-template-columns: 76px minmax(0, 1fr) 76px; gap: 10px; margin-bottom: 12px; }
 .check-lines { border-top: 1px solid var(--line); max-height: 340px; overflow-y: auto; }
 .check-line { display: flex; flex-wrap: wrap; gap: 10px; padding: 11px 2px; border-bottom: 1px solid var(--line); align-items: flex-start; }
-.check-line-main { flex: 1; min-width: 0; }
-.check-line-name { font-weight: 700; font-size: 14px; }
+.check-line-main { flex: 1 1 150px; min-width: 0; } /* basis forces wrap, not mid-word squeeze */
+.check-line-name { font-weight: 700; font-size: 14px; overflow-wrap: normal; word-break: normal; hyphens: none; }
 .check-line-mods { font-size: 12.5px; color: var(--ink-500); margin-top: 1px; }
 .check-line-note { font-size: 12.5px; color: var(--amber-700); font-style: italic; }
 .check-line-price { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -629,7 +629,7 @@ dialog#modal::backdrop { background: rgba(11, 18, 32, .55); backdrop-filter: blu
   .data-table .col-secondary { display: none; }
   .row-actions { gap: 5px; }
   .row-actions .btn-sm { padding: 6px 8px; font-size: 12.5px; }
-  .item-sub { overflow-wrap: anywhere; }
+  .item-sub { overflow-wrap: break-word; }
 }
 @media (max-width: 560px) {
   button, input, select, a, [tabindex] { scroll-margin-top: 168px; } /* top bar wraps taller */
@@ -686,4 +686,18 @@ dialog#modal::backdrop { background: rgba(11, 18, 32, .55); backdrop-filter: blu
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
   html { scroll-behavior: auto; }
+}
+
+/* Darkweb QA: Inventory ADJUST/Restock clipping + check-line wrap */
+.check-line > .qty-stepper, .check-line-price, .line-remove { flex: none; }
+.check-line-price { margin-left: auto; }
+@media (max-width: 640px) {
+  .inventory-table th, .inventory-table td { padding: 8px 6px; }
+  .inventory-table .item-name { overflow-wrap: normal; word-break: normal; }
+  .inventory-table .badge { white-space: normal; text-align: center; }
+  .inventory-table .row-actions { justify-content: flex-start; }
+  .inventory-table .qty-stepper { display: flex; flex-wrap: wrap; width: 92px; }
+  .inventory-table .qty-stepper button[data-action="stock-restock"] { flex: 1 1 100%; width: auto; }
+  .check-line { gap: 8px; }
+  .check-line-main { flex-basis: 130px; }
 }

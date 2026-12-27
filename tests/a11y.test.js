@@ -194,3 +194,20 @@ test("44px targets and localStorage keys are unchanged", () => {
     "pos-open-checks-v1", "pos-sales", "pos-settings-v1", "pos-zreports-v1",
   ]);
 });
+
+test("Darkweb QA: responsive wrap + Menu Tab-out destination", () => {
+  const css = read("style.css"), html = read("index.html"), js = read("app.js");
+  assert.match(css, /\.check-line-main \{ flex: 1 1 150px/);
+  assert.match(css, /\.check-line-name \{[^}]*overflow-wrap: normal; word-break: normal/);
+  assert.doesNotMatch(css, /\.item-title \{[^}]*overflow-wrap: anywhere/);
+  assert.match(css, /\.inventory-table \.qty-stepper \{ display: flex; flex-wrap: wrap; width: 92px/);
+  assert.match(css, /stock-restock"\] \{ flex: 1 1 100%/);
+  assert.match(js, /data-table inventory-table/);
+  // After the Menu table there are no other visible focusables in the
+  // view (later views are hidden), so Tab-out gets a focus-revealed
+  // link back to menu search instead of leaving the page invisibly.
+  const tableAt = html.indexOf('id="items-body"');
+  const backAt = html.indexOf('href="#search">Back to menu search');
+  assert.ok(backAt > tableAt, "back-to-search link follows menu table");
+  assert.match(html, /class="skip-link skip-link-inline" href="#search"/);
+});

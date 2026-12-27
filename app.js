@@ -1498,7 +1498,7 @@ function renderAdmin() {
   const tab = (item, action) =>
     stop && String(item.id) === stop.id && action === stop.action ? 0 : -1;
   $("inventory-wrap").innerHTML = `
-    <table class="data-table" aria-label="Inventory" aria-describedby="inventory-table-hint"><thead><tr>
+    <table class="data-table inventory-table" aria-label="Inventory" aria-describedby="inventory-table-hint"><thead><tr>
       <th scope="col">Item</th><th scope="col" class="col-secondary">Category</th><th scope="col" class="col-secondary">Station</th>
       <th scope="col" class="num">Stock</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Adjust</span></th>
     </tr></thead><tbody>
