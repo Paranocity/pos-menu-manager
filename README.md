@@ -1,61 +1,101 @@
 # POS Menu Manager
 
-A small web app for managing restaurant POS / digital menu items: add, edit, search, mark items as 86'd, and export the menu to CSV.
+A complete point-of-sale demo for a casino café: menu programming, order
+taking with multiple open checks, a kitchen display queue, inventory,
+sales analytics, and an end-of-day Z-report — in one static site with
+no frameworks and no build step.
 
-Built to reflect real POS menu programming work — configuring items, categories, prices, and SKUs/PLUs, then testing changes before they go live.
+> **Sample data:** the 55 menu items are illustrative casino-café style
+> samples created for this demo. They are **not** Boyd Gaming's (or any
+> property's) actual menu or prices.
 
-## Features
+Built to reflect real POS work — programming items, categories, prices,
+SKUs/PLUs and modifiers, then running service on top of that menu:
+firing tickets to stations, 86'ing items, comping and voiding checks,
+and closing the day.
 
-- Add and edit menu items (name, category, price, SKU/PLU)
-- Mark items available or 86'd, and restore them
-- Search by name, category, or SKU
-- Filter by category
-- Export the full menu to CSV (opens in Excel)
-- Saves automatically in the browser with `localStorage`
-- Sample menu included, with a one-click reset
+## Demo PINs
+
+| PIN    | Role    | Can do                                                                 |
+|--------|---------|------------------------------------------------------------------------|
+| `1234` | Server  | Send to kitchen, take payment, 86/restore items, override happy hour   |
+| `9999` | Manager | Everything, plus menu edits, settings, voids, comps, import, Z-out     |
+
+Guests (no login) can browse the menu and build a check; payment and
+kitchen firing ask for a login.
+
+## Views
+
+- **Dashboard** — revenue today, average check, open checks, tips, 86'd
+  and low-stock alerts, revenue-by-category and hourly charts, top
+  movers, menu health, recent closed checks.
+- **Order** — searchable item grid with category chips and ★ favorites
+  (quick keys), combo meals, and a guest-check panel. Multiple checks
+  stay open as table tabs; each has its own table #, server, guest
+  count, outlet, tip, discount and split. Items open a modifier picker
+  with quantity and a kitchen note. Payment supports card or cash with
+  change calculation, and prints a receipt.
+- **Menu** — add/edit items (name, category, station, price, SKU/PLU,
+  stock, modifiers with +$ pricing, availability, favorite), search and
+  filter, 86/restore, delete, CSV export, one-click sample reset.
+  Duplicate SKUs are rejected; price changes hit the audit log.
+- **Kitchen** — live ticket queue fired from checks, filterable by
+  station (Grill / Fryer / Bar / Pantry), with elapsed timers, late
+  highlighting, and New → Preparing → Ready → Bump flow (plus recall).
+  Only un-fired items are sent, so adding to a seated table fires just
+  the new items.
+- **Reports** — today / all-time analytics: revenue, average check,
+  items per check, tax, tips, discounts, comps and voids, revenue by
+  category, hourly sales, top movers, payment mix — plus a printable
+  end-of-day **Z-report** and manager Z-out that archives the period.
+- **Admin** — settings (tax rate, happy-hour window and discount,
+  low-stock threshold), inventory with restock controls and a reorder
+  list export, menu CSV import/export, sales CSV export, and the audit
+  log.
+
+## Pricing rules
+
+- Tax defaults to **8.375%**, applied to the discounted subtotal
+  (configurable in Admin). Tip is calculated on the same base.
+- **Happy hour** runs 4–6 PM by default (configurable), −25% on Drinks
+  and Appetizers, with a manual override in the top bar.
+- **Outlets** price per check: Café ×1.00, Steakhouse ×1.15, Bar ×0.90.
+  Items already on a check keep the price they were added at.
+- Stock decrements when a check closes (combos decrement their
+  components); hitting zero auto-86's the item.
+
+## Data & persistence
+
+Everything is stored in the browser's `localStorage` — no server, no
+accounts. Menu, sales and audit data saved by earlier versions of this
+app are migrated in place (same storage keys, richer records); open
+checks, kitchen tickets, settings and Z-reports persist across reloads.
+CSV import understands quoted fields (commas inside modifiers work),
+maps columns by header name, and skips duplicate SKUs.
 
 ## How to run
 
-No install needed. Open `index.html` in any browser.
-
-Or serve it locally:
+No install needed. Open `index.html` in any browser, or serve it:
 
 ```bash
 python3 -m http.server 8000
 # then visit http://localhost:8000
 ```
 
+Deployed as a static site on GitHub Pages.
+
 ## Tech
 
-- HTML, CSS, vanilla JavaScript
-- No frameworks, no build step
-
-## What I practiced
-
-- CRUD operations and form validation
-- Filtering/searching data
-- Working with CSV export for Excel/reporting workflows
-- Keeping menu data accurate — the same attention to detail POS programming requires
-
-## Roadmap
-
-- [ ] Import menu items from CSV
-- [ ] Price-change history / audit log
-- [ ] Category management
-- [ ] Print-friendly menu view
+- HTML, CSS (custom-property design system, responsive app shell),
+  vanilla JavaScript — no frameworks, no build step, no dependencies
+- Single delegated event handler (no inline `onclick`), one renderer
+  per view, pure pricing/analytics/CSV modules that are unit-testable
+  in Node (`module.exports` guard at the end of `app.js`)
+- Inline SVG icon set; printable receipt and Z-report via print CSS
+- Accessible labels, focus states, keyboard-operable item cards,
+  `aria-live` toasts and totals
 
 ## Author
 
-Binyam Dirar — technology support / operations, POS and digital menu systems experience (Boyd Gaming).
-
-## Advanced features
-- Dashboard: totals, available/86'd, average price, category chart
-- Modifiers with add-on pricing, editable per item
-- Order taking: guest check, modifier picker, tax (8.375%), tip, discount, split check, printable receipt
-- Happy hour (auto 4-6 PM, manual override): -25% drinks & appetizers
-- Combo meals, multiple outlets with price multipliers (Café / Steakhouse / Bar)
-- Kitchen routing by station (Grill / Fryer / Bar / Pantry)
-- Inventory counts, low-stock alerts, auto-86 at zero stock
-- Sales report: checks closed, revenue, best sellers
-- CSV import and export
-- Staff PIN login (1234 server, 9999 manager) and audit log for price changes
+Binyam Dirar — technology support / operations, POS and digital menu
+systems experience (Boyd Gaming).

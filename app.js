@@ -1,10 +1,39 @@
+/* ============================================================
+   POS Menu Manager
+   Vanilla JS, no build step, no dependencies.
+
+   Architecture
+     1. Sample data & constants
+     2. Utilities (pure)
+     3. Storage + migration of legacy localStorage shapes
+     4. State
+     5. Pricing & analytics (pure, unit-testable in Node)
+     6. CSV parse/serialize (pure)
+     7. Rendering (one renderer per view, no wrapper chains)
+     8. Actions (single delegated click handler, no inline onclick)
+     9. Modal / toast helpers
+    10. Event wiring & init
+
+   Persisted keys
+     pos-menu-items-v4  legacy — menu items (extended in place)
+     pos-sales          legacy — closed checks (extended in place)
+     pos-audit          legacy — audit entries (strings -> objects)
+     pos-open-checks-v1 open guest checks / tabs
+     pos-kitchen-v1     kitchen tickets
+     pos-settings-v1    tax / happy hour / thresholds / last Z-out
+     pos-zreports-v1    end-of-day Z-report history
+   ============================================================ */
+"use strict";
+
+/* ---------- 1. Sample data & constants ---------- */
+// 55 casino-café style SAMPLE items. These are illustrative demo data,
+// not Boyd Gaming's (or any property's) actual menu or prices.
 const SAMPLE = [
   { id: 1, name: "Cheeseburger", category: "Entrees", price: 14.99, sku: "ENT-001", available: true },
   { id: 2, name: "Chicken Wings", category: "Appetizers", price: 12.49, sku: "APP-001", available: true },
   { id: 3, name: "French Fries", category: "Sides", price: 5.99, sku: "SID-001", available: true },
   { id: 4, name: "Iced Tea", category: "Drinks", price: 3.49, sku: "DRK-001", available: true },
   { id: 5, name: "Cheesecake", category: "Desserts", price: 7.99, sku: "DES-001", available: false },
-  // 50 additional casino-cafe style sample items.
   { id: 6, name: "Prime Rib", category: "Entrees", price: 32.99, sku: "ENT-002", available: true },
   { id: 7, name: "Ribeye Steak", category: "Entrees", price: 36.99, sku: "ENT-003", available: true },
   { id: 8, name: "New York Strip", category: "Entrees", price: 34.99, sku: "ENT-004", available: true },
@@ -57,7 +86,10 @@ const SAMPLE = [
   { id: 55, name: "Bloody Mary", category: "Drinks", price: 11.99, sku: "DRK-008", available: true },
 ];
 
-const KEY = "pos-menu-items-v4";
+const CATEGORIES = ["Appetizers", "Entrees", "Sides", "Drinks", "Desserts", "Breakfast"];
+const STATIONS = ["Grill", "Fryer", "Bar", "Pantry"];
+const CATEGORY_STATION = { Entrees: "Grill", Breakfast: "Grill", Appetizers: "Fryer", Sides: "Fryer", Drinks: "Bar", Desserts: "Pantry" };
+const CATEGORY_ICON = { Entrees: "i-flame", Breakfast: "i-egg", Appetizers: "i-bowl", Sides: "i-fries", Drinks: "i-cup", Desserts: "i-cake" };
 const DEFAULT_MODIFIERS = {
   Entrees: "Add cheese +1.50, No onions, Extra sauce +0.75",
   Breakfast: "Eggs scrambled, Eggs over easy, Extra bacon +3.00",
@@ -66,281 +98,1592 @@ const DEFAULT_MODIFIERS = {
   Drinks: "No ice, Extra ice, Refill",
   Desserts: "Add ice cream +2.50, Warm it up",
 };
-const STATIONS = { Entrees:"Grill", Breakfast:"Grill", Appetizers:"Fryer", Sides:"Fryer", Drinks:"Bar", Desserts:"Pantry" };
-let items = load().map((i,idx) => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", station: STATIONS[i.category] || "Grill", stock: 5 + ((idx*7) % 40), ...i }));
+const SAMPLE_FAVORITES = ["Cheeseburger", "Ribeye Steak", "French Fries", "Chicken Wings", "Coffee", "Prime Rib"];
+const OUTLETS = {
+  cafe: { label: "Café", multiplier: 1 },
+  steakhouse: { label: "Steakhouse", multiplier: 1.15 },
+  bar: { label: "Bar", multiplier: 0.9 },
+};
+const COMBOS = [
+  { name: "Burger Combo", parts: ["Cheeseburger", "French Fries", "Soda"], price: 19.99 },
+  { name: "Steak Dinner Combo", parts: ["Ribeye Steak", "Mashed Potatoes", "House Wine"], price: 44.99 },
+  { name: "Breakfast Combo", parts: ["Pancakes", "Coffee", "Orange Juice"], price: 15.99 },
+];
+const PINS = { "1234": "Server", "9999": "Manager" }; // demo PINs, documented in README
+const KEYS = {
+  items: "pos-menu-items-v4",
+  sales: "pos-sales",
+  audit: "pos-audit",
+  checks: "pos-open-checks-v1",
+  kitchen: "pos-kitchen-v1",
+  settings: "pos-settings-v1",
+  zreports: "pos-zreports-v1",
+};
+const DEFAULT_SETTINGS = {
+  taxRate: 8.375,        // percent
+  happyStart: 16,        // 4 PM
+  happyEnd: 18,          // 6 PM
+  happyDiscount: 25,     // percent off Drinks + Appetizers
+  lowStock: 8,
+  lastZAt: null,
+};
+const VIEW_META = {
+  dashboard: ["Dashboard", "Today at a glance"],
+  order: ["Order", "Build a guest check, send to kitchen, take payment"],
+  menu: ["Menu", "Program items, prices, modifiers and availability"],
+  kitchen: ["Kitchen", "Live ticket queue by station"],
+  reports: ["Reports", "Sales analytics and end-of-day Z-report"],
+  admin: ["Admin", "Settings, inventory, data and audit log"],
+};
 
-const $ = (id) => document.getElementById(id);
-const form = $("item-form");
-
-function load() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY));
-    return Array.isArray(saved) && saved.length ? saved : [...SAMPLE];
-  } catch {
-    return [...SAMPLE];
-  }
-}
-
-function save() {
-  localStorage.setItem(KEY, JSON.stringify(items));
-}
-
-function money(n) {
-  return `$${Number(n).toFixed(2)}`;
-}
-
-function render() {
-  const q = $("search").value.trim().toLowerCase();
-  const cat = $("filter-category").value;
-  const visible = items.filter((item) => {
-    const matchesSearch = !q || [item.name, item.category, item.sku].join(" ").toLowerCase().includes(q);
-    const matchesCat = !cat || item.category === cat;
-    return matchesSearch && matchesCat;
-  });
-
-  $("items-body").innerHTML = visible.map((item) => `
-    <tr>
-      <td>${escapeHtml(item.name)}${item.modifiers ? `<div class="mods">${escapeHtml(item.modifiers)}</div>` : ""}<div class="mods">${escapeHtml(item.station||"")} • Stock ${item.stock ?? "-"}</div></td>
-      <td>${escapeHtml(item.category)}</td>
-      <td>${money(item.price)}</td>
-      <td>${escapeHtml(item.sku || "-")}</td>
-      <td><span class="badge ${item.available ? "on" : "off"}">${item.available ? "Available" : "86'd"}</span></td>
-      <td>
-        <button class="small" onclick="addToCheck(${item.id})">Add</button><button class="small secondary" onclick="editItem(${item.id})">Edit</button>
-        <button class="small secondary" onclick="toggleItem(${item.id})">${item.available ? "86" : "Restore"}</button>
-        <button class="small secondary" onclick="deleteItem(${item.id})">Delete</button>
-      </td>
-    </tr>`).join("");
-
-  $("empty").hidden = visible.length > 0;
-  $("count").textContent = `(${visible.length} of ${items.length})`;
-  const avg = items.length ? items.reduce((sum, i) => sum + Number(i.price), 0) / items.length : 0;
-  $("summary").textContent = `${items.filter(i => i.available).length} available • Average price ${money(avg)}`;
-  renderDashboard(avg);
-}
-
-function renderDashboard(avg) {
-  const available = items.filter(i => i.available).length;
-  const cats = {};
-  items.forEach(i => { cats[i.category] = (cats[i.category] || 0) + 1; });
-  const topCat = Object.entries(cats).sort((a,b) => b[1]-a[1])[0];
-  const stats = [
-    ["Total Items", items.length],
-    ["Available", available],
-    ["86'd", items.length - available],
-    ["Average Price", money(avg)],
-    ["Categories", Object.keys(cats).length],
-    ["Largest Category", topCat ? `${topCat[0]} (${topCat[1]})` : "-"],
-  ];
-  $("stats").innerHTML = stats.map(([label, value]) =>
-    `<div class="stat"><div class="stat-value">${value}</div><div class="stat-label">${label}</div></div>`).join("");
-  const max = Math.max(1, ...Object.values(cats));
-  $("chart").innerHTML = Object.entries(cats).sort((a,b) => b[1]-a[1]).map(([cat, n]) =>
-    `<div class="bar-row"><span class="bar-label">${escapeHtml(cat)}</span><span class="bar-track"><span class="bar" style="width:${Math.round(n/max*100)}%"></span></span><span class="bar-count">${n}</span></div>`).join("");
-}
-
+/* ---------- 2. Utilities (pure) ---------- */
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || 0));
+const money = (n) => `$${round2(n).toFixed(2)}`;
+const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  return String(text ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 }
+const hourLabel = (h) => {
+  const suffix = h < 12 ? "AM" : "PM";
+  const hr = h % 12 === 0 ? 12 : h % 12;
+  return `${hr} ${suffix}`;
+};
+const isSameDay = (iso, ref = new Date()) => {
+  const d = new Date(iso);
+  return d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth() && d.getDate() === ref.getDate();
+};
+const timeAgo = (iso) => {
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return hrs < 24 ? `${hrs}h ago` : `${Math.floor(hrs / 24)}d ago`;
+};
 
-form.addEventListener("submit", (event) => {
+/* ---------- 3. Storage + migration ---------- */
+// Safe adapter: no-ops outside the browser so pure logic can be
+// required and tested in Node.
+const store = {
+  read(key, fallback) {
+    try {
+      if (typeof localStorage === "undefined") return fallback;
+      const raw = localStorage.getItem(key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch { return fallback; }
+  },
+  write(key, value) {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(key, JSON.stringify(value));
+    } catch { /* storage full / private mode: app keeps working in memory */ }
+  },
+};
+
+// Fill in fields older saves may lack; never overwrite user values.
+function normalizeItem(item, idx = 0) {
+  const category = CATEGORIES.includes(item.category) ? item.category : (item.category || "Entrees");
+  return {
+    id: item.id ?? uid(),
+    name: String(item.name || "Unnamed item"),
+    category,
+    price: round2(Math.max(0, Number(item.price) || 0)),
+    sku: String(item.sku || "").toUpperCase(),
+    available: item.available !== false,
+    modifiers: typeof item.modifiers === "string" ? item.modifiers : (DEFAULT_MODIFIERS[category] || ""),
+    station: STATIONS.includes(item.station) ? item.station : (CATEGORY_STATION[category] || "Grill"),
+    stock: Number.isFinite(Number(item.stock)) && item.stock !== null && item.stock !== undefined
+      ? Math.max(0, Math.trunc(Number(item.stock)))
+      : 5 + ((idx * 7) % 40), // same deterministic seed the old version used
+    favorite: item.favorite === true,
+  };
+}
+function sampleItems() {
+  return SAMPLE.map((item, idx) => normalizeItem(
+    { ...item, favorite: SAMPLE_FAVORITES.includes(item.name) }, idx));
+}
+function loadItems() {
+  const saved = store.read(KEYS.items, null);
+  if (Array.isArray(saved) && saved.length) return saved.map(normalizeItem);
+  return sampleItems();
+}
+// Legacy sales were { total, items: [names], at }. Normalize to the
+// richer shape without inventing money detail we don't have: legacy
+// lines carry qty but no price/category, and tax/tip stay null so
+// reports can flag them as pre-upgrade records.
+function normalizeSale(sale) {
+  if (Array.isArray(sale.lines)) return sale;
+  const names = Array.isArray(sale.items) ? sale.items : [];
+  return {
+    id: sale.id || uid(),
+    at: sale.at || new Date().toISOString(),
+    total: round2(sale.total || 0),
+    subtotal: null, discount: null, tax: null, tip: null,
+    table: sale.table ?? null, server: sale.server || "", outlet: sale.outlet || "cafe",
+    payment: sale.payment || null, legacy: true,
+    lines: names.map((name) => ({ name: String(name), category: "Uncategorized", qty: 1, unitPrice: null })),
+  };
+}
+// Legacy audit entries were pre-formatted strings.
+function normalizeAudit(entry) {
+  if (entry && typeof entry === "object") return entry;
+  return { at: null, role: "—", msg: String(entry) };
+}
+
+/* ---------- 4. State ---------- */
+const state = {
+  items: loadItems(),
+  sales: (store.read(KEYS.sales, []) || []).map(normalizeSale),
+  audit: (store.read(KEYS.audit, []) || []).map(normalizeAudit),
+  checks: store.read(KEYS.checks, []) || [],
+  kitchen: store.read(KEYS.kitchen, []) || [],
+  settings: { ...DEFAULT_SETTINGS, ...(store.read(KEYS.settings, {}) || {}) },
+  zreports: store.read(KEYS.zreports, []) || [],
+  role: "Guest",
+  happyOverride: null, // null = follow the clock
+  view: "dashboard",
+  activeCheckId: null,
+  orderCat: "All",
+  orderQuery: "",
+  menuQuery: "",
+  menuCat: "",
+  kitchenStation: "All",
+  reportScope: "today",
+};
+
+function newCheck(table) {
+  const used = new Set(state.checks.map((c) => c.table));
+  let t = table;
+  if (!t) { t = 1; while (used.has(t)) t += 1; }
+  return {
+    id: uid(), table: t, server: "", guests: 2, outlet: "cafe",
+    lines: [], tipPct: 18, discountPct: 0, split: 1,
+    voidTotal: 0, comped: false, createdAt: new Date().toISOString(),
+  };
+}
+if (!state.checks.length) state.checks = [newCheck(1)];
+state.activeCheckId = state.checks[0].id;
+const activeCheck = () => state.checks.find((c) => c.id === state.activeCheckId) || state.checks[0];
+
+const persist = {
+  items: () => store.write(KEYS.items, state.items),
+  sales: () => store.write(KEYS.sales, state.sales),
+  audit: () => store.write(KEYS.audit, state.audit),
+  checks: () => store.write(KEYS.checks, state.checks),
+  kitchen: () => store.write(KEYS.kitchen, state.kitchen),
+  settings: () => store.write(KEYS.settings, state.settings),
+  zreports: () => store.write(KEYS.zreports, state.zreports),
+};
+function audit(msg) {
+  state.audit.unshift({ at: new Date().toISOString(), role: state.role, msg });
+  state.audit = state.audit.slice(0, 100);
+  persist.audit();
+}
+const canServe = () => state.role === "Server" || state.role === "Manager";
+const isManager = () => state.role === "Manager";
+
+/* ---------- 5. Pricing & analytics (pure) ---------- */
+function isHappyHour(date = new Date(), settings = DEFAULT_SETTINGS, override = null) {
+  if (override !== null) return override;
+  const h = date.getHours();
+  const { happyStart, happyEnd } = settings;
+  return happyStart <= happyEnd ? (h >= happyStart && h < happyEnd) : (h >= happyStart || h < happyEnd);
+}
+const happyNow = () => isHappyHour(new Date(), state.settings, state.happyOverride);
+
+// Menu price after outlet multiplier and happy-hour discount.
+function priceFor(item, outletKey = "cafe", happy = false, settings = DEFAULT_SETTINGS) {
+  let p = Number(item.price) * (OUTLETS[outletKey]?.multiplier ?? 1);
+  if (happy && (item.category === "Drinks" || item.category === "Appetizers")) {
+    p *= 1 - clamp(settings.happyDiscount, 0, 90) / 100;
+  }
+  return round2(p);
+}
+function parseModifiers(text) {
+  return String(text || "").split(",").map((s) => s.trim()).filter(Boolean).map((label) => {
+    const match = label.match(/\+\$?\s*([0-9]+(?:\.[0-9]+)?)\s*$/);
+    return { label, extra: match ? round2(match[1]) : 0 };
+  });
+}
+// lines: [{ unitPrice, qty }] — discount/tip/tax all on the
+// discounted subtotal, matching the original app's math.
+function computeTotals(lines, { discountPct = 0, tipPct = 0, taxRate = DEFAULT_SETTINGS.taxRate } = {}) {
+  const subtotal = round2(lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0));
+  const discount = round2(subtotal * clamp(discountPct, 0, 100) / 100);
+  const taxable = round2(subtotal - discount);
+  const tax = round2(taxable * clamp(taxRate, 0, 25) / 100);
+  const tip = round2(taxable * clamp(tipPct, 0, 100) / 100);
+  return { subtotal, discount, tax, tip, total: round2(taxable + tax + tip) };
+}
+const checkTotals = (check) => computeTotals(check.lines, {
+  discountPct: check.discountPct, tipPct: check.tipPct, taxRate: state.settings.taxRate,
+});
+
+// Aggregate closed checks. Legacy records contribute revenue, check
+// count and item names only (their tax/tip/category are unknown).
+function summarize(sales) {
+  const out = {
+    checks: sales.length, revenue: 0, subtotal: 0, discount: 0, tax: 0, tips: 0,
+    itemsSold: 0, legacy: 0, voids: 0, comps: 0,
+    byCategory: {}, byHour: {}, topItems: {}, payments: {},
+  };
+  for (const sale of sales) {
+    out.revenue += sale.total || 0;
+    if (sale.legacy) out.legacy += 1;
+    out.subtotal += sale.subtotal || 0;
+    out.discount += sale.discount || 0;
+    out.tax += sale.tax || 0;
+    out.tips += sale.tip || 0;
+    out.voids += sale.voidTotal || 0;
+    if (sale.comped) out.comps += 1;
+    const hour = new Date(sale.at).getHours();
+    out.byHour[hour] = (out.byHour[hour] || 0) + (sale.total || 0);
+    const method = sale.payment?.method || "Unknown";
+    out.payments[method] = out.payments[method] || { count: 0, amount: 0 };
+    out.payments[method].count += 1;
+    out.payments[method].amount += sale.total || 0;
+    for (const line of sale.lines || []) {
+      const qty = line.qty || 1;
+      out.itemsSold += qty;
+      out.topItems[line.name] = (out.topItems[line.name] || 0) + qty;
+      if (line.unitPrice !== null && line.unitPrice !== undefined) {
+        const cat = line.category || "Uncategorized";
+        out.byCategory[cat] = (out.byCategory[cat] || 0) + line.unitPrice * qty;
+      }
+    }
+  }
+  out.revenue = round2(out.revenue);
+  out.avgCheck = out.checks ? round2(out.revenue / out.checks) : 0;
+  out.itemsPerCheck = out.checks ? Math.round((out.itemsSold / out.checks) * 10) / 10 : 0;
+  return out;
+}
+const topEntries = (obj, limit = 6) =>
+  Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, limit);
+
+/* ---------- 6. CSV (pure) ---------- */
+// RFC-4180-style parser: quoted fields, embedded commas/quotes/newlines.
+function parseCSV(text) {
+  const rows = [];
+  let row = [], field = "", inQuotes = false;
+  const src = String(text).replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { field += '"'; i += 1; } else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ",") { row.push(field); field = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i += 1;
+      row.push(field); field = "";
+      if (row.some((c) => c.trim() !== "")) rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  row.push(field);
+  if (row.some((c) => c.trim() !== "")) rows.push(row);
+  return rows;
+}
+const toCSV = (rows) => rows
+  .map((row) => row.map((cell) => `"${String(cell ?? "").replaceAll('"', '""')}"`).join(","))
+  .join("\r\n");
+
+/* ---------- 7. Rendering ---------- */
+const $ = (id) => document.getElementById(id);
+const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`;
+const emptyState = (title, body, iconName = "i-receipt") =>
+  `<div class="empty-state">${icon(iconName)}<p><strong>${escapeHtml(title)}</strong></p><p>${escapeHtml(body)}</p></div>`;
+
+function barChart(entries, format) {
+  if (!entries.length) return emptyState("Nothing to chart yet", "Close a check and sales will appear here.", "i-chart");
+  const max = Math.max(1, ...entries.map(([, v]) => v));
+  return entries.map(([label, value]) => `
+    <div class="bar-row">
+      <span class="bar-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+      <span class="bar-track"><span class="bar" style="width:${Math.max(2, Math.round(value / max * 100))}%"></span></span>
+      <span class="bar-count">${format(value)}</span>
+    </div>`).join("");
+}
+function rankList(entries, formatMeta) {
+  if (!entries.length) return emptyState("No sales yet", "Best sellers will rank here once checks close.", "i-star");
+  return `<ol class="rank-list">${entries.map(([name, value], i) => `
+    <li><span class="rank-num">${i + 1}</span>
+      <span class="rank-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+      <span class="rank-meta">${formatMeta(value)}</span></li>`).join("")}</ol>`;
+}
+const kpiCard = (label, value, note = "", tone = "") => `
+  <div class="kpi ${tone}"><div class="kpi-label">${escapeHtml(label)}</div>
+  <div class="kpi-value">${escapeHtml(value)}</div>
+  ${note ? `<div class="kpi-note">${escapeHtml(note)}</div>` : ""}</div>`;
+
+function renderTopbar() {
+  const [title, subtitle] = VIEW_META[state.view];
+  $("view-title").textContent = title;
+  $("view-subtitle").textContent = subtitle;
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    const active = btn.dataset.view === state.view;
+    btn.classList.toggle("active", active);
+    if (active) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
+  });
+  const happy = happyNow();
+  const pill = $("happy-pill");
+  pill.className = `pill ${happy ? "on" : "off"}`;
+  pill.textContent = happy
+    ? `Happy hour ON · −${state.settings.happyDiscount}% drinks & apps`
+    : `Happy hour ${hourLabel(state.settings.happyStart)}–${hourLabel(state.settings.happyEnd)}`;
+  $("happy-btn").textContent = state.happyOverride === null ? "Override" : "Follow clock";
+  $("happy-btn").title = state.happyOverride === null
+    ? "Manually turn happy hour on/off" : "Return happy hour to its schedule";
+  const rolePill = $("role-pill");
+  rolePill.textContent = state.role;
+  rolePill.className = `pill pill-role ${state.role.toLowerCase()}`;
+  $("pin").hidden = canServe();
+  $("login-btn").hidden = canServe();
+  $("logout-btn").hidden = !canServe();
+  const openCount = state.checks.filter((c) => c.lines.length).length;
+  const navChecks = $("nav-open-checks");
+  navChecks.hidden = openCount === 0;
+  navChecks.textContent = openCount;
+  const activeTickets = state.kitchen.filter((t) => t.status !== "done").length;
+  const navKitchen = $("nav-kitchen");
+  navKitchen.hidden = activeTickets === 0;
+  navKitchen.textContent = activeTickets;
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/* ----- Dashboard ----- */
+function renderDashboard() {
+  const today = state.sales.filter((s) => isSameDay(s.at));
+  const sum = summarize(today);
+  const all = summarize(state.sales);
+  const low = state.items.filter((i) => i.stock <= state.settings.lowStock);
+  const out = state.items.filter((i) => i.stock === 0);
+  const eightySixed = state.items.filter((i) => !i.available);
+  const openChecks = state.checks.filter((c) => c.lines.length);
+  const openValue = round2(openChecks.reduce((s, c) => s + checkTotals(c).total, 0));
+
+  $("kpi-grid").innerHTML = [
+    kpiCard("Revenue today", money(sum.revenue), `${sum.checks} check${sum.checks === 1 ? "" : "s"} closed`),
+    kpiCard("Average check", money(sum.avgCheck), `${sum.itemsPerCheck} items per check`),
+    kpiCard("Open checks", String(openChecks.length), openChecks.length ? `${money(openValue)} on tables` : "No tables seated"),
+    kpiCard("Tips today", money(sum.tips), `Tax collected ${money(sum.tax)}`),
+    kpiCard("86'd items", String(eightySixed.length),
+      eightySixed.length ? eightySixed.slice(0, 2).map((i) => i.name).join(", ") : "Full menu available",
+      eightySixed.length ? "bad" : ""),
+    kpiCard("Low stock", String(low.length),
+      out.length ? `${out.length} out of stock` : `At or below ${state.settings.lowStock} units`,
+      low.length ? "warn" : ""),
+  ].join("");
+
+  $("dash-cat-chart").innerHTML = barChart(
+    topEntries(sum.byCategory).map(([c, v]) => [c, round2(v)]), money);
+  $("dash-hourly").innerHTML = barChart(
+    Object.entries(sum.byHour).sort((a, b) => a[0] - b[0])
+      .map(([h, v]) => [hourLabel(Number(h)), round2(v)]), money);
+  $("dash-top").innerHTML = rankList(topEntries(all.topItems), (n) => `× ${n}`);
+
+  const alerts = [];
+  out.forEach((i) => alerts.push(["bad", `${i.name} is out of stock and auto-86'd.`]));
+  low.filter((i) => i.stock > 0).slice(0, 5)
+    .forEach((i) => alerts.push(["warn", `${i.name} is low — ${i.stock} left.`]));
+  eightySixed.filter((i) => i.stock > 0).slice(0, 3)
+    .forEach((i) => alerts.push(["warn", `${i.name} is 86'd (stock ${i.stock}).`]));
+  const ready = state.kitchen.filter((t) => t.status === "ready").length;
+  if (ready) alerts.push(["good", `${ready} kitchen ticket${ready === 1 ? "" : "s"} ready to run.`]);
+  $("dash-alerts").innerHTML = alerts.length
+    ? alerts.slice(0, 7).map(([tone, text]) => `
+        <div class="alert-line ${tone}">${icon(tone === "good" ? "i-check" : "i-alert")}<span>${escapeHtml(text)}</span></div>`).join("")
+    : `<div class="alert-line good">${icon("i-check")}<span>All clear — menu available, stock healthy.</span></div>`;
+
+  const avgPrice = state.items.length
+    ? state.items.reduce((s, i) => s + i.price, 0) / state.items.length : 0;
+  const byCat = {};
+  state.items.forEach((i) => { byCat[i.category] = (byCat[i.category] || 0) + 1; });
+  $("dash-menu-health").innerHTML = `<div class="stat-rows">
+    <div class="stat-row"><span>Total items</span><b>${state.items.length}</b></div>
+    <div class="stat-row"><span>Available</span><b>${state.items.length - eightySixed.length}</b></div>
+    <div class="stat-row"><span>Average price</span><b>${money(avgPrice)}</b></div>
+    <div class="stat-row"><span>Categories</span><b>${Object.keys(byCat).length}</b></div>
+    <div class="stat-row"><span>Favorites / quick keys</span><b>${state.items.filter((i) => i.favorite).length}</b></div>
+  </div>` + barChart(topEntries(byCat), (n) => String(n));
+
+  const recent = [...state.sales].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 6);
+  $("dash-recent").innerHTML = recent.length ? `
+    <table class="data-table"><thead><tr>
+      <th scope="col">Closed</th><th scope="col">Table</th><th scope="col">Server</th>
+      <th scope="col">Items</th><th scope="col">Payment</th><th scope="col" class="num">Total</th>
+    </tr></thead><tbody>
+    ${recent.map((s) => `<tr>
+      <td>${escapeHtml(new Date(s.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</td>
+      <td>${s.table ?? "—"}</td><td>${escapeHtml(s.server || "—")}</td>
+      <td>${(s.lines || []).reduce((n, l) => n + (l.qty || 1), 0)}</td>
+      <td>${escapeHtml(s.payment?.method || "—")}</td>
+      <td class="num"><b>${money(s.total)}</b></td></tr>`).join("")}
+    </tbody></table>`
+    : emptyState("No closed checks yet", "Take an order, pay the check, and it will land here.");
+}
+
+/* ----- Order ----- */
+function renderOrder() {
+  const check = activeCheck();
+  const happy = happyNow();
+
+  // Category chips + favorites quick filter
+  const counts = {};
+  state.items.forEach((i) => { counts[i.category] = (counts[i.category] || 0) + 1; });
+  const chips = ["All", "Favorites", ...CATEGORIES.filter((c) => counts[c])];
+  $("order-cats").innerHTML = chips.map((cat) => `
+    <button type="button" class="chip ${state.orderCat === cat ? "active" : ""}"
+      data-action="order-cat" data-cat="${escapeHtml(cat)}" aria-pressed="${state.orderCat === cat}">
+      ${cat === "Favorites" ? icon("i-star") : ""}${escapeHtml(cat)}
+      <span class="chip-count">${cat === "All" ? state.items.length
+        : cat === "Favorites" ? state.items.filter((i) => i.favorite).length : counts[cat]}</span>
+    </button>`).join("");
+
+  $("combo-row").innerHTML = COMBOS.map((combo, i) => `
+    <button type="button" class="combo-btn" data-action="add-combo" data-index="${i}">
+      <strong>${escapeHtml(combo.name)}</strong>
+      <span>${escapeHtml(combo.parts.join(" · "))}</span>
+      <span class="combo-price">${money(priceFor({ price: combo.price, category: "Combo" }, check.outlet, false, state.settings))}</span>
+    </button>`).join("");
+
+  const q = state.orderQuery.trim().toLowerCase();
+  const visible = state.items.filter((item) => {
+    const inCat = state.orderCat === "All"
+      || (state.orderCat === "Favorites" ? item.favorite : item.category === state.orderCat);
+    const inSearch = !q || `${item.name} ${item.category} ${item.sku}`.toLowerCase().includes(q);
+    return inCat && inSearch;
+  });
+  $("order-grid").innerHTML = visible.length ? visible.map((item) => {
+    const price = priceFor(item, check.outlet, happy, state.settings);
+    const base = priceFor(item, check.outlet, false, state.settings);
+    const discounted = price < base;
+    return `
+    <div class="item-card ${item.available ? "" : "is-86"}" role="button" tabindex="${item.available ? 0 : -1}"
+      data-action="add-item" data-id="${item.id}"
+      aria-label="Add ${escapeHtml(item.name)} to check, ${money(price)}${item.available ? "" : ", 86'd"}">
+      <button type="button" class="fav-btn ${item.favorite ? "is-fav" : ""}" data-action="toggle-fav" data-id="${item.id}"
+        aria-label="${item.favorite ? "Remove" : "Add"} ${escapeHtml(item.name)} ${item.favorite ? "from" : "to"} favorites"
+        aria-pressed="${item.favorite}">${icon("i-star")}</button>
+      <span class="item-icon">${icon(CATEGORY_ICON[item.category] || "i-bowl")}</span>
+      <span class="item-title">${escapeHtml(item.name)}</span>
+      <span class="item-meta">
+        <span>${escapeHtml(item.category)} · ${escapeHtml(item.station)}</span>
+        ${item.available
+          ? (item.stock <= state.settings.lowStock
+            ? `<span class="badge warn">${item.stock} left</span>` : "")
+          : `<span class="badge off">86'd</span>`}
+      </span>
+      <span class="item-price">${discounted ? `<span class="was">${money(base)}</span>` : ""}${money(price)}
+        ${discounted ? `<span class="hh">Happy hr</span>` : ""}</span>
+    </div>`;
+  }).join("")
+    : emptyState("No items match", state.orderCat === "Favorites"
+      ? "Star items to pin them here as quick keys." : "Try a different search or category.", "i-search");
+
+  renderCheckPanel();
+}
+
+function renderCheckPanel() {
+  const check = activeCheck();
+  $("check-tabs").innerHTML = state.checks.map((c) => `
+    <button type="button" role="tab" aria-selected="${c.id === check.id}"
+      class="check-tab ${c.id === check.id ? "active" : ""}" data-action="switch-check" data-id="${c.id}">
+      Table ${c.table}${c.lines.length ? `<span class="tab-total">${money(checkTotals(c).total)}</span>` : ""}
+    </button>`).join("") + `
+    <button type="button" class="check-tab check-tab-new" data-action="new-check">${icon("i-plus")} New check</button>`;
+
+  // Sync meta inputs without clobbering the field being typed in.
+  const sync = (id, value) => { const el = $(id); if (document.activeElement !== el) el.value = value; };
+  sync("table-num", check.table);
+  sync("server-name", check.server);
+  sync("guest-count", check.guests);
+  sync("outlet", check.outlet);
+  sync("tip", String(check.tipPct));
+  sync("discount", check.discountPct);
+  sync("split", check.split);
+
+  $("check-lines").innerHTML = check.lines.length ? check.lines.map((line) => `
+    <div class="check-line">
+      <div class="qty-stepper" aria-label="Quantity for ${escapeHtml(line.name)}">
+        <button type="button" data-action="line-dec" data-id="${line.id}" aria-label="Decrease quantity">−</button>
+        <span class="qty-val">${line.qty}</span>
+        <button type="button" data-action="line-inc" data-id="${line.id}" aria-label="Increase quantity">+</button>
+      </div>
+      <div class="check-line-main">
+        <div class="check-line-name">${escapeHtml(line.name)}
+          ${line.sentQty >= line.qty ? `<span class="badge info">fired</span>`
+            : line.sentQty > 0 ? `<span class="badge warn">${line.qty - line.sentQty} to fire</span>` : ""}</div>
+        ${line.mods.length ? `<div class="check-line-mods">${escapeHtml(line.mods.join(", "))}</div>` : ""}
+        ${line.note ? `<div class="check-line-note">“${escapeHtml(line.note)}”</div>` : ""}
+        <div class="check-line-mods">${money(line.unitPrice)} each · ${escapeHtml(line.station)}</div>
+      </div>
+      <span class="check-line-price">${money(line.unitPrice * line.qty)}</span>
+      <button type="button" class="line-remove" data-action="line-remove" data-id="${line.id}"
+        aria-label="Remove ${escapeHtml(line.name)} from check">${icon("i-x")}</button>
+    </div>`).join("")
+    : `<div class="check-empty">No items yet.<br>Tap a menu item or combo to start the check.</div>`;
+
+  const t = checkTotals(check);
+  const perPerson = check.split > 1 ? round2(t.total / check.split) : null;
+  $("check-totals").innerHTML = `
+    <div class="total-row"><span>Subtotal</span><span>${money(t.subtotal)}</span></div>
+    ${t.discount ? `<div class="total-row"><span>Discount (${check.discountPct}%)</span><span class="neg">−${money(t.discount)}</span></div>` : ""}
+    <div class="total-row"><span>Tax (${state.settings.taxRate}%)</span><span>${money(t.tax)}</span></div>
+    <div class="total-row"><span>Tip (${check.tipPct}%)</span><span>${money(t.tip)}</span></div>
+    <div class="total-row grand"><span>Total</span><span>${money(t.total)}</span></div>
+    ${perPerson ? `<div class="total-row"><span>Split ${check.split} ways</span><span><b>${money(perPerson)}</b> / person</span></div>` : ""}`;
+
+  $("order-hint").textContent = canServe()
+    ? `${OUTLETS[check.outlet].label} pricing · Table ${check.table} · ${check.guests} guest${check.guests === 1 ? "" : "s"}`
+    : "Browsing as Guest — log in (Server 1234 / Manager 9999) to send to kitchen or take payment.";
+}
+
+/* ----- Menu ----- */
+function renderMenu() {
+  const q = state.menuQuery.trim().toLowerCase();
+  const visible = state.items.filter((item) =>
+    (!state.menuCat || item.category === state.menuCat)
+    && (!q || `${item.name} ${item.category} ${item.sku}`.toLowerCase().includes(q)));
+  $("items-body").innerHTML = visible.map((item) => `
+    <tr>
+      <td><span class="item-name">${item.favorite ? "★ " : ""}${escapeHtml(item.name)}</span>
+        <div class="item-sub">${escapeHtml(item.station)}${item.modifiers ? ` · ${escapeHtml(item.modifiers)}` : ""}</div></td>
+      <td>${escapeHtml(item.category)}</td>
+      <td class="num"><b>${money(item.price)}</b></td>
+      <td>${escapeHtml(item.sku || "—")}</td>
+      <td class="num ${item.stock === 0 ? "stock-out" : item.stock <= state.settings.lowStock ? "stock-low" : ""}">${item.stock}</td>
+      <td><span class="badge ${item.available ? "on" : "off"}">${item.available ? "Available" : "86'd"}</span></td>
+      <td><div class="row-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-add" data-id="${item.id}" ${item.available ? "" : "disabled"}>Add</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-edit" data-id="${item.id}">Edit</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-toggle" data-id="${item.id}">${item.available ? "86" : "Restore"}</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="menu-delete" data-id="${item.id}">Delete</button>
+      </div></td>
+    </tr>`).join("");
+  $("menu-empty").hidden = visible.length > 0;
+  $("count").textContent = `· ${visible.length} of ${state.items.length}`;
+  const avg = state.items.length ? state.items.reduce((s, i) => s + i.price, 0) / state.items.length : 0;
+  $("summary").textContent =
+    `${state.items.filter((i) => i.available).length} available · ${state.items.filter((i) => !i.available).length} 86'd · average price ${money(avg)}`;
+  $("menu-form-hint").textContent = isManager()
+    ? "Manager mode: price changes are written to the audit log."
+    : "Menu edits need a Manager login (PIN 9999). Servers can 86 / restore items.";
+}
+
+/* ----- Kitchen ----- */
+const TICKET_FLOW = { new: ["preparing", "Start preparing"], preparing: ["ready", "Mark ready"], ready: ["done", "Bump — served"] };
+function renderKitchen() {
+  const stations = ["All", ...STATIONS];
+  $("kitchen-stations").innerHTML = stations.map((s) => `
+    <button type="button" class="chip ${state.kitchenStation === s ? "active" : ""}"
+      data-action="kitchen-station" data-station="${s}" aria-pressed="${state.kitchenStation === s}">${s}</button>`).join("");
+
+  const sorted = [...state.kitchen].sort((a, b) => {
+    const rank = { new: 0, preparing: 1, ready: 2, done: 3 };
+    return rank[a.status] - rank[b.status] || new Date(a.createdAt) - new Date(b.createdAt);
+  });
+  const visible = sorted.filter((ticket) =>
+    state.kitchenStation === "All" || ticket.items.some((i) => i.station === state.kitchenStation));
+  const active = state.kitchen.filter((t) => t.status !== "done").length;
+  $("kitchen-summary").textContent = active
+    ? `${active} active ticket${active === 1 ? "" : "s"}` : "Queue is clear";
+
+  $("kitchen-board").innerHTML = visible.length ? visible.map((ticket) => {
+    const mins = Math.floor((Date.now() - new Date(ticket.createdAt).getTime()) / 60000);
+    const late = ticket.status !== "done" && mins >= 10;
+    const items = state.kitchenStation === "All"
+      ? ticket.items : ticket.items.filter((i) => i.station === state.kitchenStation);
+    const flow = TICKET_FLOW[ticket.status];
+    return `
+    <article class="ticket status-${ticket.status} ${late ? "late" : ""}">
+      <div class="ticket-head">
+        <div>
+          <div class="ticket-title">Table ${ticket.table}
+            <span class="badge ${ticket.status === "ready" ? "on" : ticket.status === "done" ? "neutral" : ticket.status === "preparing" ? "warn" : "info"}">${ticket.status}</span></div>
+          <div class="ticket-sub">${escapeHtml(OUTLETS[ticket.outlet]?.label || "Café")}${ticket.server ? ` · ${escapeHtml(ticket.server)}` : ""} · fired ${timeAgo(ticket.createdAt)}</div>
+        </div>
+        <span class="ticket-timer ${late ? "late" : ""}">${icon("i-clock")}${mins}m</span>
+      </div>
+      <ul class="ticket-items">
+        ${items.map((i) => `<li><span class="ticket-qty">${i.qty}×</span>${escapeHtml(i.name)}
+          <span class="badge neutral">${escapeHtml(i.station)}</span>
+          ${i.mods.length ? `<span class="ticket-mods">${escapeHtml(i.mods.join(", "))}</span>` : ""}
+          ${i.note ? `<span class="ticket-note">“${escapeHtml(i.note)}”</span>` : ""}</li>`).join("")}
+      </ul>
+      ${flow
+        ? `<button type="button" class="btn ${ticket.status === "ready" ? "btn-primary" : "btn-secondary"}"
+             data-action="ticket-advance" data-id="${ticket.id}">${flow[1]}</button>`
+        : `<button type="button" class="btn btn-ghost" data-action="ticket-recall" data-id="${ticket.id}">Recall ticket</button>`}
+    </article>`;
+  }).join("")
+    : emptyState("No tickets in the queue",
+      "Send items from the Order view and they will fire here by station.", "i-bell");
+}
+
+/* ----- Reports ----- */
+function renderReports() {
+  const scoped = state.reportScope === "today"
+    ? state.sales.filter((s) => isSameDay(s.at)) : state.sales;
+  const sum = summarize(scoped);
+  document.querySelectorAll("[data-action='report-scope']").forEach((btn) =>
+    btn.classList.toggle("active", btn.dataset.scope === state.reportScope));
+  $("report-note").textContent = sum.legacy
+    ? `${sum.legacy} check${sum.legacy === 1 ? "" : "s"} predate the upgrade — revenue and items only, no tax/tip/category detail.`
+    : "";
+
+  $("report-kpis").innerHTML = [
+    kpiCard("Revenue", money(sum.revenue), `${sum.checks} checks closed`),
+    kpiCard("Average check", money(sum.avgCheck), `${sum.itemsPerCheck} items per check`),
+    kpiCard("Items sold", String(sum.itemsSold), ""),
+    kpiCard("Tax collected", money(sum.tax), `at ${state.settings.taxRate}%`),
+    kpiCard("Tips", money(sum.tips), sum.revenue ? `${Math.round(sum.tips / sum.revenue * 100)}% of revenue` : ""),
+    kpiCard("Discounts", money(sum.discount), `${sum.comps} comp${sum.comps === 1 ? "" : "s"} · ${money(sum.voids)} voided`),
+  ].join("");
+
+  $("report-cat").innerHTML = barChart(
+    topEntries(sum.byCategory).map(([c, v]) => [c, round2(v)]), money);
+  $("report-hourly").innerHTML = barChart(
+    Object.entries(sum.byHour).sort((a, b) => a[0] - b[0])
+      .map(([h, v]) => [hourLabel(Number(h)), round2(v)]), money);
+  $("report-top").innerHTML = rankList(topEntries(sum.topItems, 8), (n) => `× ${n}`);
+
+  const payEntries = Object.entries(sum.payments).sort((a, b) => b[1].amount - a[1].amount);
+  $("report-payments").innerHTML = payEntries.length ? `<div class="stat-rows">
+    ${payEntries.map(([method, p]) => `
+      <div class="stat-row"><span>${escapeHtml(method)} · ${p.count} check${p.count === 1 ? "" : "s"}</span><b>${money(p.amount)}</b></div>`).join("")}
+    <div class="stat-row"><span>Gross subtotal</span><b>${money(sum.subtotal)}</b></div>
+    <div class="stat-row"><span>Discounts &amp; comps</span><b>−${money(sum.discount)}</b></div>
+    <div class="stat-row"><span>Voided items</span><b>${money(sum.voids)}</b></div>
+    </div>`
+    : emptyState("No payments yet", "Close a check to see the payment mix.", "i-chart");
+
+  renderZReport();
+}
+
+function zPeriodSales() {
+  const start = state.settings.lastZAt
+    ? new Date(state.settings.lastZAt)
+    : new Date(new Date().setHours(0, 0, 0, 0));
+  return { start, sales: state.sales.filter((s) => new Date(s.at) > start) };
+}
+function renderZReport() {
+  const { start, sales } = zPeriodSales();
+  const sum = summarize(sales);
+  $("z-report").innerHTML = `
+    <p class="hint" style="margin-bottom:10px">Current period since
+      ${escapeHtml(start.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}
+      ${state.settings.lastZAt ? "(last Z-out)" : "(start of today)"}.</p>
+    <div class="stat-rows">
+      <div class="stat-row"><span>Checks closed</span><b>${sum.checks}</b></div>
+      <div class="stat-row"><span>Gross subtotal</span><b>${money(sum.subtotal)}</b></div>
+      <div class="stat-row"><span>Discounts &amp; comps</span><b>−${money(sum.discount)}</b></div>
+      <div class="stat-row"><span>Tax collected</span><b>${money(sum.tax)}</b></div>
+      <div class="stat-row"><span>Tips</span><b>${money(sum.tips)}</b></div>
+      <div class="stat-row"><span>Net revenue</span><b>${money(sum.revenue)}</b></div>
+      <div class="stat-row"><span>Average check</span><b>${money(sum.avgCheck)}</b></div>
+    </div>`;
+  $("z-history").innerHTML = state.zreports.length ? `
+    <h3 style="margin:16px 0 8px;font-size:14.5px">Previous Z-outs</h3>
+    <div class="stat-rows">${[...state.zreports].reverse().slice(0, 5).map((z) => `
+      <div class="stat-row"><span>${escapeHtml(new Date(z.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}
+        · ${z.checks} checks</span><b>${money(z.revenue)}</b></div>`).join("")}</div>` : "";
+}
+
+/* ----- Admin ----- */
+function renderAdmin() {
+  const s = state.settings;
+  const sync = (id, value) => { const el = $(id); if (document.activeElement !== el) el.value = value; };
+  sync("set-tax", s.taxRate);
+  sync("set-lowstock", s.lowStock);
+  sync("set-happy-start", String(s.happyStart));
+  sync("set-happy-end", String(s.happyEnd));
+  sync("set-happy-discount", s.happyDiscount);
+  $("settings-hint").textContent = isManager()
+    ? "Changes apply immediately to new pricing and totals."
+    : "Settings are read-only until a Manager logs in (PIN 9999).";
+
+  const reorder = state.items
+    .filter((i) => i.stock <= s.lowStock)
+    .sort((a, b) => a.stock - b.stock);
+  $("reorder-summary").innerHTML = reorder.length
+    ? `<p style="margin-bottom:12px"><span class="badge warn">${reorder.length} item${reorder.length === 1 ? "" : "s"} to reorder</span>
+       <span class="muted"> Suggested order brings each item back to ${s.lowStock * 3} units.</span></p>`
+    : `<p style="margin-bottom:12px"><span class="badge on">Inventory healthy</span>
+       <span class="muted"> Nothing at or below ${s.lowStock} units.</span></p>`;
+
+  const sorted = [...state.items].sort((a, b) =>
+    a.stock - b.stock || a.name.localeCompare(b.name));
+  $("inventory-wrap").innerHTML = `
+    <table class="data-table"><thead><tr>
+      <th scope="col">Item</th><th scope="col">Category</th><th scope="col">Station</th>
+      <th scope="col" class="num">Stock</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Adjust</span></th>
+    </tr></thead><tbody>
+    ${sorted.map((item) => `<tr>
+      <td><span class="item-name">${escapeHtml(item.name)}</span>
+        <div class="item-sub">${escapeHtml(item.sku || "—")}</div></td>
+      <td>${escapeHtml(item.category)}</td>
+      <td>${escapeHtml(item.station)}</td>
+      <td class="num ${item.stock === 0 ? "stock-out" : item.stock <= s.lowStock ? "stock-low" : ""}"><b>${item.stock}</b></td>
+      <td>${item.stock === 0 ? `<span class="badge off">Out · 86'd</span>`
+        : item.stock <= s.lowStock ? `<span class="badge warn">Reorder ${Math.max(1, s.lowStock * 3 - item.stock)}</span>`
+        : `<span class="badge on">OK</span>`}</td>
+      <td><div class="row-actions">
+        <span class="qty-stepper">
+          <button type="button" data-action="stock-dec" data-id="${item.id}" aria-label="Decrease stock of ${escapeHtml(item.name)}">−</button>
+          <button type="button" data-action="stock-inc" data-id="${item.id}" aria-label="Increase stock of ${escapeHtml(item.name)}">+</button>
+          <button type="button" data-action="stock-restock" data-id="${item.id}"
+            style="width:auto;padding:0 9px;font-size:12.5px">Restock</button>
+        </span>
+      </div></td></tr>`).join("")}
+    </tbody></table>`;
+
+  $("audit-list").innerHTML = state.audit.length ? state.audit.slice(0, 40).map((entry) => `
+    <div class="audit-row">
+      <span class="audit-time">${entry.at
+        ? escapeHtml(new Date(entry.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))
+        : "—"}</span>
+      <span class="badge neutral audit-role">${escapeHtml(entry.role || "—")}</span>
+      <span class="audit-msg">${escapeHtml(entry.msg)}</span>
+    </div>`).join("")
+    : emptyState("No audit entries yet", "Logins, price changes, voids and manager actions log here.", "i-book");
+}
+
+const RENDERERS = {
+  dashboard: renderDashboard,
+  order: renderOrder,
+  menu: renderMenu,
+  kitchen: renderKitchen,
+  reports: renderReports,
+  admin: renderAdmin,
+};
+function render() {
+  renderTopbar();
+  RENDERERS[state.view]();
+}
+function setView(view) {
+  state.view = view;
+  Object.keys(VIEW_META).forEach((key) => { $(`view-${key}`).hidden = key !== view; });
+  render();
+  $("content").scrollIntoView({ block: "start" });
+}
+
+/* ---------- 8. Toasts & modal ---------- */
+function toast(message, tone = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${tone}`;
+  el.innerHTML = `${icon(tone === "error" ? "i-alert" : tone === "success" ? "i-check" : "i-bell")}<span>${escapeHtml(message)}</span>`;
+  $("toasts").appendChild(el);
+  setTimeout(() => { el.classList.add("leaving"); setTimeout(() => el.remove(), 320); }, 3600);
+}
+
+function openModal(title, bodyHtml, buttons) {
+  const dialog = $("modal");
+  $("modal-title").textContent = title;
+  $("modal-body").innerHTML = bodyHtml;
+  const foot = $("modal-foot");
+  foot.innerHTML = "";
+  buttons.forEach(({ label, className = "btn-ghost", onClick }) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `btn ${className}`;
+    btn.textContent = label;
+    btn.addEventListener("click", () => onClick && onClick());
+    foot.appendChild(btn);
+  });
+  if (!dialog.open) dialog.showModal();
+  const first = $("modal-body").querySelector("input, select, button") || foot.querySelector(".btn-primary");
+  if (first) first.focus();
+}
+function closeModal() {
+  const dialog = $("modal");
+  if (dialog.open) dialog.close();
+}
+function confirmDialog(title, message, confirmLabel = "Confirm") {
+  return new Promise((resolve) => {
+    $("modal").addEventListener("close", () => resolve(false), { once: true });
+    openModal(title, `<p>${escapeHtml(message)}</p>`, [
+      { label: "Cancel", onClick: () => { closeModal(); resolve(false); } },
+      { label: confirmLabel, className: "btn-primary", onClick: () => { closeModal(); resolve(true); } },
+    ]);
+  });
+}
+
+function requireServe(actionLabel) {
+  if (canServe()) return true;
+  toast(`Log in to ${actionLabel} — Server PIN 1234 or Manager PIN 9999.`, "error");
+  $("pin").focus();
+  return false;
+}
+function requireManager(actionLabel) {
+  if (isManager()) return true;
+  toast(`Manager login required to ${actionLabel} (PIN 9999).`, "error");
+  if (!canServe()) $("pin").focus();
+  return false;
+}
+
+/* ---------- 9. Order actions ---------- */
+function addLineToCheck(line) {
+  const check = activeCheck();
+  const signature = [line.itemId || line.name, line.mods.join("|"), line.note, line.unitPrice].join("::");
+  const existing = check.lines.find((l) => l.signature === signature);
+  if (existing) existing.qty += line.qty;
+  else check.lines.push({ id: uid(), sentQty: 0, signature, ...line });
+  persist.checks();
+  render();
+}
+
+function openModifierPicker(item) {
+  const check = activeCheck();
+  const happy = happyNow();
+  const basePrice = priceFor(item, check.outlet, happy, state.settings);
+  const mods = parseModifiers(item.modifiers);
+  let qty = 1;
+  const body = `
+    <p class="muted">${escapeHtml(item.category)} · ${escapeHtml(item.station)} station ·
+      ${money(basePrice)} at ${escapeHtml(OUTLETS[check.outlet].label)}${happy && basePrice < priceFor(item, check.outlet, false, state.settings) ? " · happy-hour price" : ""}</p>
+    ${mods.length ? mods.map((mod, i) => `
+      <label class="mod-option">
+        <input type="checkbox" class="mod-check" data-index="${i}">
+        <span>${escapeHtml(mod.label.replace(/\+\$?\s*[0-9.]+$/, "").trim())}</span>
+        ${mod.extra ? `<span class="mod-price">+${money(mod.extra)}</span>` : ""}
+      </label>`).join("") : `<p class="hint">No modifiers programmed for this item.</p>`}
+    <label>Kitchen note
+      <input id="line-note" type="text" placeholder="e.g. Allergy: no nuts" autocomplete="off">
+    </label>
+    <div style="display:flex;align-items:center;gap:14px">
+      <span style="font-weight:700">Quantity</span>
+      <span class="qty-stepper">
+        <button type="button" id="qty-dec" aria-label="Decrease quantity">−</button>
+        <span class="qty-val" id="qty-val">1</span>
+        <button type="button" id="qty-inc" aria-label="Increase quantity">+</button>
+      </span>
+      <span style="margin-left:auto;font-weight:800;font-size:17px" id="line-total">${money(basePrice)}</span>
+    </div>`;
+  const refreshTotal = () => {
+    const extra = [...document.querySelectorAll(".mod-check:checked")]
+      .reduce((sum, box) => sum + mods[Number(box.dataset.index)].extra, 0);
+    $("qty-val").textContent = qty;
+    $("line-total").textContent = money((basePrice + extra) * qty);
+  };
+  openModal(`Add ${item.name}`, body, [
+    { label: "Cancel", onClick: closeModal },
+    {
+      label: "Add to check", className: "btn-primary",
+      onClick: () => {
+        const chosen = [...document.querySelectorAll(".mod-check:checked")]
+          .map((box) => mods[Number(box.dataset.index)]);
+        const extra = chosen.reduce((sum, m) => sum + m.extra, 0);
+        const note = $("line-note").value.trim(); // read before closing
+        closeModal();
+        addLineToCheck({
+          itemId: item.id, name: item.name, category: item.category, station: item.station,
+          unitPrice: round2(basePrice + extra), qty,
+          mods: chosen.map((m) => m.label), note,
+          components: null,
+        });
+        toast(`${qty}× ${item.name} added to Table ${check.table}.`, "success");
+      },
+    },
+  ]);
+  document.querySelectorAll(".mod-check").forEach((box) =>
+    box.addEventListener("change", refreshTotal));
+  $("qty-dec").addEventListener("click", () => { qty = Math.max(1, qty - 1); refreshTotal(); });
+  $("qty-inc").addEventListener("click", () => { qty = Math.min(50, qty + 1); refreshTotal(); });
+}
+
+function sendToKitchen() {
+  if (!requireServe("send to kitchen")) return;
+  const check = activeCheck();
+  const pending = check.lines.filter((l) => l.qty > l.sentQty);
+  if (!pending.length) { toast("Nothing new to fire — everything is already in the kitchen."); return; }
+  state.kitchen.unshift({
+    id: uid(), checkId: check.id, table: check.table, server: check.server,
+    outlet: check.outlet, status: "new", createdAt: new Date().toISOString(),
+    items: pending.map((l) => ({
+      name: l.name, qty: l.qty - l.sentQty, station: l.station,
+      mods: [...l.mods], note: l.note,
+    })),
+  });
+  pending.forEach((l) => { l.sentQty = l.qty; });
+  state.kitchen = state.kitchen.slice(0, 100);
+  persist.kitchen(); persist.checks();
+  audit(`Fired ${pending.length} line(s) to kitchen for Table ${check.table}`);
+  render();
+  toast(`Ticket fired for Table ${check.table} — ${pending.reduce((n, l) => n + l.qty, 0)} item(s).`, "success");
+}
+
+function receiptText(check, totals, payment) {
+  const lines = check.lines.map((l) =>
+    `${l.qty}× ${l.name.padEnd(24).slice(0, 24)} ${money(l.unitPrice * l.qty).padStart(8)}`
+    + (l.mods.length ? `\n     ${l.mods.join(", ")}` : "")
+    + (l.note ? `\n     Note: ${l.note}` : "")).join("\n");
+  return [
+    "POS MENU MANAGER",
+    `${OUTLETS[check.outlet].label} · Table ${check.table}${check.server ? ` · Server: ${check.server}` : ""}`,
+    new Date().toLocaleString(),
+    "--------------------------------",
+    lines,
+    "--------------------------------",
+    `Subtotal${money(totals.subtotal).padStart(24)}`,
+    totals.discount ? `Discount (${check.discountPct}%)${("-" + money(totals.discount)).padStart(19)}` : null,
+    `Tax (${state.settings.taxRate}%)${money(totals.tax).padStart(21)}`,
+    `Tip (${check.tipPct}%)${money(totals.tip).padStart(24)}`,
+    `TOTAL${money(totals.total).padStart(27)}`,
+    check.split > 1 ? `Split ${check.split} ways: ${money(totals.total / check.split)} / person` : null,
+    payment ? `Paid by ${payment.method}${payment.tendered ? ` · Tendered ${money(payment.tendered)} · Change ${money(payment.change)}` : ""}` : null,
+    "--------------------------------",
+    "Thank you!",
+    "(Sample demo data)",
+  ].filter(Boolean).join("\n");
+}
+function printText(text) {
+  $("print-area").textContent = text;
+  window.print();
+}
+
+function openPayment() {
+  if (!requireServe("take payment")) return;
+  const check = activeCheck();
+  if (!check.lines.length) { toast("The check is empty — add items first.", "error"); return; }
+  const totals = checkTotals(check);
+  let method = "Card";
+  openModal(`Pay Table ${check.table} — ${money(totals.total)}`, `
+    <div class="pay-methods" role="group" aria-label="Payment method">
+      <button type="button" class="pay-method active" data-method="Card">Card</button>
+      <button type="button" class="pay-method" data-method="Cash">Cash</button>
+    </div>
+    <label id="tendered-wrap" hidden>Amount tendered ($)
+      <input id="tendered" type="number" min="0" step="0.01" inputmode="decimal" placeholder="${totals.total.toFixed(2)}">
+    </label>
+    <p class="change-line" id="change-line" hidden></p>
+    <p class="hint">Subtotal ${money(totals.subtotal)} · Tax ${money(totals.tax)} · Tip ${money(totals.tip)}${totals.discount ? ` · Discount −${money(totals.discount)}` : ""}</p>
+  `, [
+    { label: "Cancel", onClick: closeModal },
+    {
+      label: `Charge ${money(totals.total)}`, className: "btn-primary",
+      onClick: () => {
+        const tendered = method === "Cash" ? Number($("tendered").value || totals.total) : null;
+        if (method === "Cash" && tendered < totals.total) {
+          toast(`Tendered amount is short by ${money(totals.total - tendered)}.`, "error");
+          return;
+        }
+        closeModal();
+        closeCheck(method, tendered);
+      },
+    },
+  ]);
+  document.querySelectorAll(".pay-method").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      method = btn.dataset.method;
+      document.querySelectorAll(".pay-method").forEach((b) => b.classList.toggle("active", b === btn));
+      $("tendered-wrap").hidden = method !== "Cash";
+      $("change-line").hidden = method !== "Cash";
+      if (method === "Cash") $("tendered").focus();
+    });
+  });
+  $("tendered").addEventListener("input", (e) => {
+    const tendered = Number(e.target.value || 0);
+    $("change-line").textContent = tendered >= totals.total
+      ? `Change due: ${money(tendered - totals.total)}`
+      : `Short by ${money(totals.total - tendered)}`;
+  });
+}
+
+function decrementStock(name, qty) {
+  const item = state.items.find((i) => i.name === name);
+  if (!item) return;
+  item.stock = Math.max(0, item.stock - qty);
+  if (item.stock === 0 && item.available) {
+    item.available = false;
+    audit(`Auto-86: ${item.name} is out of stock`);
+  }
+}
+function closeCheck(method, tendered) {
+  const check = activeCheck();
+  const totals = checkTotals(check);
+  const payment = {
+    method,
+    tendered: tendered ?? null,
+    change: tendered !== null && tendered !== undefined ? round2(tendered - totals.total) : null,
+  };
+  check.lines.forEach((line) => {
+    if (line.components) line.components.forEach((name) => decrementStock(name, line.qty));
+    else decrementStock(line.name, line.qty);
+  });
+  state.sales.push({
+    id: uid(), at: new Date().toISOString(),
+    table: check.table, server: check.server, guests: check.guests, outlet: check.outlet,
+    subtotal: totals.subtotal, discount: totals.discount, discountPct: check.discountPct,
+    tax: totals.tax, tip: totals.tip, tipPct: check.tipPct, total: totals.total,
+    split: check.split, voidTotal: round2(check.voidTotal || 0), comped: check.comped === true,
+    payment,
+    lines: check.lines.map((l) => ({
+      name: l.name, category: l.category, station: l.station,
+      qty: l.qty, unitPrice: l.unitPrice, mods: [...l.mods],
+    })),
+  });
+  const receipt = receiptText(check, totals, payment);
+  audit(`Closed Table ${check.table} check ${money(totals.total)} (${method})`);
+  state.checks = state.checks.filter((c) => c.id !== check.id);
+  if (!state.checks.length) state.checks = [newCheck(check.table)];
+  state.activeCheckId = state.checks[0].id;
+  persist.sales(); persist.items(); persist.checks();
+  render();
+  openModal("Check closed", `<pre style="font-family:var(--mono);font-size:13px;white-space:pre-wrap;margin:0">${escapeHtml(receipt)}</pre>`, [
+    { label: "Done", onClick: closeModal },
+    { label: "Print receipt", className: "btn-primary", onClick: () => printText(receipt) },
+  ]);
+  toast(`Table ${check.table} closed — ${money(totals.total)} by ${method}.`, "success");
+}
+
+/* ---------- 10. Menu, kitchen, admin & data actions ---------- */
+function resetItemForm() {
+  $("item-form").reset();
+  $("item-id").value = "";
+  $("available").checked = true;
+  $("stock").value = 20;
+  $("station").value = CATEGORY_STATION[$("category").value] || "Grill";
+  $("form-title").textContent = "Add menu item";
+  $("save-btn").textContent = "Add item";
+  $("cancel-btn").hidden = true;
+}
+function editItem(id) {
+  const item = state.items.find((i) => String(i.id) === String(id));
+  if (!item) return;
+  setView("menu");
+  $("item-id").value = item.id;
+  $("name").value = item.name;
+  $("category").value = item.category;
+  $("station").value = item.station;
+  $("price").value = item.price;
+  $("sku").value = item.sku;
+  $("stock").value = item.stock;
+  $("modifiers").value = item.modifiers;
+  $("available").checked = item.available;
+  $("favorite").checked = item.favorite;
+  $("form-title").textContent = `Edit: ${item.name}`;
+  $("save-btn").textContent = "Save changes";
+  $("cancel-btn").hidden = false;
+  $("name").focus();
+}
+function submitItemForm(event) {
   event.preventDefault();
+  if (!requireManager("edit the menu")) return;
   const id = $("item-id").value;
   const data = {
     name: $("name").value.trim(),
     category: $("category").value,
-    price: Number($("price").value),
+    station: $("station").value,
+    price: round2(Number($("price").value)),
     sku: $("sku").value.trim().toUpperCase(),
-    available: $("available").checked,
+    stock: Math.max(0, Math.trunc(Number($("stock").value) || 0)),
     modifiers: $("modifiers").value.trim(),
+    available: $("available").checked,
+    favorite: $("favorite").checked,
   };
-  if (!data.name || Number.isNaN(data.price)) return;
+  if (!data.name) { toast("Item name is required.", "error"); $("name").focus(); return; }
+  if (!Number.isFinite(data.price) || data.price < 0) {
+    toast("Enter a valid price (0 or more).", "error"); $("price").focus(); return;
+  }
+  const skuClash = data.sku && state.items.some((i) =>
+    i.sku === data.sku && String(i.id) !== String(id));
+  if (skuClash) { toast(`SKU ${data.sku} is already used by another item.`, "error"); $("sku").focus(); return; }
 
   if (id) {
-    const before = items.find(i => i.id === Number(id));
-    if (before && before.price !== data.price) audit(`Price change: ${data.name} ${money(before.price)} -> ${money(data.price)}`);
-    items = items.map((item) => item.id === Number(id) ? { ...item, ...data } : item);
+    const before = state.items.find((i) => String(i.id) === String(id));
+    if (before && before.price !== data.price) {
+      audit(`Price change: ${data.name} ${money(before.price)} → ${money(data.price)}`);
+    }
+    state.items = state.items.map((i) => (String(i.id) === String(id) ? { ...i, ...data } : i));
+    toast(`${data.name} updated.`, "success");
   } else {
-    items.push({ id: Date.now(), ...data });
+    state.items.push({ id: uid(), ...data });
+    audit(`Added menu item ${data.name} (${money(data.price)})`);
+    toast(`${data.name} added to the menu.`, "success");
   }
-  save();
-  resetForm();
+  persist.items();
+  resetItemForm();
   render();
-});
-
-function resetForm() {
-  form.reset();
-  $("item-id").value = "";
-  $("available").checked = true;
-  $("form-title").textContent = "Add Menu Item";
-  $("save-btn").textContent = "Add Item";
-  $("cancel-btn").hidden = true;
 }
 
-window.editItem = function (id) {
-  const item = items.find((i) => i.id === id);
-  if (!item) return;
-  $("item-id").value = item.id;
-  $("name").value = item.name;
-  $("category").value = item.category;
-  $("price").value = item.price;
-  $("sku").value = item.sku || "";
-  $("available").checked = item.available;
-  $("modifiers").value = item.modifiers || "";
-  $("form-title").textContent = `Edit: ${item.name}`;
-  $("save-btn").textContent = "Save Changes";
-  $("cancel-btn").hidden = false;
-  window.scrollTo({ top: 0, behavior: "smooth" });
-};
-
-window.toggleItem = function (id) {
-  items = items.map((i) => i.id === id ? { ...i, available: !i.available } : i);
-  save();
-  render();
-};
-
-window.deleteItem = function (id) {
-  const item = items.find((i) => i.id === id);
-  if (!confirm(`Delete ${item?.name || "this item"}?`)) return;
-  items = items.filter((i) => i.id !== id);
-  save();
-  render();
-};
-
-$("cancel-btn").addEventListener("click", resetForm);
-$("search").addEventListener("input", render);
-$("filter-category").addEventListener("change", render);
-
-$("reset-btn").addEventListener("click", () => {
-  if (!confirm("Reset to the sample menu?")) return;
-  items = SAMPLE.map((i,idx) => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", station: STATIONS[i.category] || "Grill", stock: 5 + ((idx*7) % 40), ...i }));
-  save();
-  resetForm();
-  render();
-});
-
-$("export-btn").addEventListener("click", () => {
-  const rows = [["Name", "Category", "Price", "SKU", "Available", "Modifiers"],
-    ...items.map((i) => [i.name, i.category, Number(i.price).toFixed(2), i.sku || "", i.available ? "Yes" : "No", i.modifiers || ""])];
-  const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\n");
+function downloadCSV(filename, rows) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-  link.download = "pos-menu.csv";
+  link.href = URL.createObjectURL(new Blob([toCSV(rows)], { type: "text/csv" }));
+  link.download = filename;
   link.click();
   URL.revokeObjectURL(link.href);
-});
-
-render();
-
-// ===== Advanced POS: orders, happy hour, kitchen, inventory, reports =====
-let check = [], role = "Guest", happyOverride = null;
-let sales = JSON.parse(localStorage.getItem("pos-sales") || "[]");
-let auditLog = JSON.parse(localStorage.getItem("pos-audit") || "[]");
-function audit(msg){ auditLog.unshift(`${new Date().toLocaleString()} — ${role}: ${msg}`); auditLog=auditLog.slice(0,30); localStorage.setItem("pos-audit", JSON.stringify(auditLog)); renderExtras(); }
-function happyOn(){ if(happyOverride!==null) return happyOverride; const h=new Date().getHours(); return h>=16 && h<18; }
-function priceFor(item){ let p=item.price*Number(document.getElementById("outlet").value); if(happyOn() && ["Drinks","Appetizers"].includes(item.category)) p*=0.75; return Math.round(p*100)/100; }
-window.addToCheck=function(id){
-  const item=items.find(i=>i.id===id); if(!item||!item.available) return alert("Item is 86'd");
-  const mods=(item.modifiers||"").split(",").map(s=>s.trim()).filter(Boolean);
-  const picker=document.getElementById("modifier-picker");
-  picker.innerHTML=`<h3>Add ${escapeHtml(item.name)} — ${money(priceFor(item))}</h3>`+
-    mods.map((m,i)=>`<label class="check"><input type="checkbox" class="mod-check" value="${escapeHtml(m)}"> ${escapeHtml(m)}</label>`).join("")+
-    `<div class="row"><button type="button" id="confirm-add">Add to Check</button></div>`;
-  picker.scrollIntoView({behavior:"smooth"});
-  document.getElementById("confirm-add").onclick=()=>{
-    const chosen=[...document.querySelectorAll(".mod-check:checked")].map(c=>c.value);
-    const extra=chosen.reduce((s,m)=>{const n=parseFloat((m.match(/\+([0-9.]+)/)||[])[1]);return s+(isNaN(n)?0:n);},0);
-    check.push({name:item.name, category:item.category, station:item.station, price:priceFor(item)+extra, mods:chosen, itemId:item.id});
-    picker.innerHTML=""; renderExtras();
+}
+function exportMenu() {
+  downloadCSV("pos-menu.csv", [
+    ["Name", "Category", "Price", "SKU", "Available", "Modifiers", "Station", "Stock", "Favorite"],
+    ...state.items.map((i) => [i.name, i.category, i.price.toFixed(2), i.sku,
+      i.available ? "Yes" : "No", i.modifiers, i.station, i.stock, i.favorite ? "Yes" : "No"]),
+  ]);
+  toast(`Exported ${state.items.length} menu items to CSV.`, "success");
+}
+function exportSales() {
+  downloadCSV("pos-sales.csv", [
+    ["Closed At", "Table", "Server", "Outlet", "Subtotal", "Discount", "Tax", "Tip", "Total", "Payment", "Items"],
+    ...state.sales.map((s) => [s.at, s.table ?? "", s.server || "", OUTLETS[s.outlet]?.label || s.outlet || "",
+      s.subtotal ?? "", s.discount ?? "", s.tax ?? "", s.tip ?? "", s.total.toFixed(2),
+      s.payment?.method || "", (s.lines || []).map((l) => `${l.qty}× ${l.name}`).join("; ")]),
+  ]);
+  toast(`Exported ${state.sales.length} closed checks to CSV.`, "success");
+}
+function exportReorder() {
+  const rows = state.items.filter((i) => i.stock <= state.settings.lowStock)
+    .sort((a, b) => a.stock - b.stock)
+    .map((i) => [i.name, i.sku, i.category, i.station, i.stock,
+      Math.max(1, state.settings.lowStock * 3 - i.stock)]);
+  if (!rows.length) { toast("Nothing to reorder — inventory is healthy."); return; }
+  downloadCSV("pos-reorder.csv", [["Item", "SKU", "Category", "Station", "Stock On Hand", "Suggested Order"], ...rows]);
+  toast(`Reorder list exported (${rows.length} items).`, "success");
+}
+async function importMenu(file) {
+  if (!requireManager("import a menu")) return;
+  const rows = parseCSV(await file.text());
+  if (rows.length < 2) { toast("That CSV has no data rows.", "error"); return; }
+  const header = rows[0].map((h) => h.trim().toLowerCase());
+  const col = (name, fallback) => {
+    const idx = header.indexOf(name);
+    return idx >= 0 ? idx : fallback;
   };
-};
-function totals(){
-  const sub=check.reduce((s,c)=>s+c.price,0);
-  const disc=sub*Number(document.getElementById("discount").value||0)/100;
-  const tax=(sub-disc)*0.08375, tip=(sub-disc)*Number(document.getElementById("tip").value)/100;
-  return {sub,disc,tax,tip,total:sub-disc+tax+tip};
-}
-function renderExtras(){
-  document.getElementById("happy").textContent=happyOn()?"Happy Hour ON (-25% drinks/apps)":"Happy Hour OFF";
-  document.getElementById("happy").className="badge "+(happyOn()?"on":"off");
-  document.getElementById("role").textContent=role;
-  document.getElementById("check").innerHTML=check.length?check.map((c,i)=>
-    `<div class="check-row"><span>${escapeHtml(c.name)}${c.mods.length?`<div class="mods">${escapeHtml(c.mods.join(", "))}</div>`:""}</span><b>${money(c.price)}</b><button class="small secondary" onclick="removeCheck(${i})">Remove</button></div>`).join("")
-    :"<p class='muted'>No items yet — tap Add on a menu item.</p>";
-  const t=totals(), split=Math.max(1,Number(document.getElementById("split").value||1));
-  document.getElementById("totals").innerHTML=`Subtotal ${money(t.sub)} • Discount -${money(t.disc)} • Tax (8.375%) ${money(t.tax)} • Tip ${money(t.tip)}<br><b>Total ${money(t.total)}</b>${split>1?` • Per person ${money(t.total/split)}`:""}`;
-  const stations={}; check.forEach(c=>{(stations[c.station]=stations[c.station]||[]).push(c.name);});
-  document.getElementById("kitchen").innerHTML=Object.keys(stations).length?Object.entries(stations).map(([s,names])=>`<p><b>${escapeHtml(s)}:</b> ${names.map(escapeHtml).join(", ")}</p>`).join(""):"<p class='muted'>Kitchen tickets appear here when items are added to a check.</p>";
-  const low=items.filter(i=>(i.stock??99)<=8);
-  document.getElementById("inventory").innerHTML=low.length?`<p><b>Low stock:</b> ${low.map(i=>`${escapeHtml(i.name)} (${i.stock})`).join(", ")}</p>`:"<p>Inventory healthy — no low-stock items.</p>";
-  const rev=sales.reduce((s,o)=>s+o.total,0), counts={};
-  sales.forEach(o=>o.items.forEach(n=>counts[n]=(counts[n]||0)+1));
-  const best=Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  document.getElementById("report").innerHTML=`<p>Checks closed: ${sales.length} • Revenue: ${money(rev)}</p>`+(best.length?`<p>Best sellers: ${best.map(([n,c])=>`${escapeHtml(n)} x${c}`).join(", ")}</p>`:"<p class='muted'>Close a check to start sales reporting.</p>");
-  document.getElementById("audit").innerHTML=auditLog.length?auditLog.map(a=>`<div class="mods">${escapeHtml(a)}</div>`).join(""):"<p class='muted'>Price changes and manager actions will log here.</p>";
-}
-window.removeCheck=function(i){check.splice(i,1);renderExtras();};
-document.getElementById("login-btn").onclick=()=>{
-  const pin=document.getElementById("pin").value;
-  role=pin==="9999"?"Manager":pin==="1234"?"Server":"Guest";
-  audit(`Logged in as ${role}`); renderExtras();
-};
-document.getElementById("happy-btn").onclick=()=>{happyOverride=!happyOn();audit(`Happy hour ${happyOverride?"ON":"OFF"} (manual)`);renderExtras();};
-document.querySelectorAll(".combo").forEach(b=>b.onclick=()=>{
-  const [name,names,price]=b.dataset.combo.split("|");
-  check.push({name,category:"Combo",station:"Grill",price:Number(price),mods:names.split(","),itemId:null}); renderExtras();
-});
-["tip","discount","split","outlet"].forEach(id=>document.getElementById(id).addEventListener("change",renderExtras));
-document.getElementById("clear-check").onclick=()=>{check=[];renderExtras();};
-document.getElementById("pay-btn").onclick=()=>{
-  if(!check.length) return alert("Check is empty");
-  const t=totals();
-  check.forEach(c=>{const it=items.find(i=>i.id===c.itemId); if(it){it.stock=Math.max(0,(it.stock??0)-1); if(it.stock===0){it.available=false;audit(`Auto-86: ${it.name} out of stock`);}}});
-  sales.push({total:t.total,items:check.map(c=>c.name),at:new Date().toISOString()});
-  localStorage.setItem("pos-sales",JSON.stringify(sales)); save();
-  document.getElementById("receipt").textContent=receiptText(t);
-  audit(`Closed check ${money(t.total)}`); check=[]; render(); renderExtras();
-};
-function receiptText(t){
-  return `POS MENU MANAGER\n${new Date().toLocaleString()}\n--------------------------\n`+
-  check.map(c=>`${c.name}  ${money(c.price)}${c.mods.length?"\n  "+c.mods.join(", "):""}`).join("\n")+
-  `\n--------------------------\nSubtotal ${money(t.sub)}\nTax ${money(t.tax)}\nTip ${money(t.tip)}\nTOTAL ${money(t.total)}\nThank you!`;
-}
-document.getElementById("print-btn").onclick=()=>{
-  document.getElementById("receipt").textContent=receiptText(totals()); window.print();
-};
-document.getElementById("import").addEventListener("change",e=>{
-  const file=e.target.files[0]; if(!file) return;
-  file.text().then(text=>{
-    const lines=text.trim().split(/\r?\n/).slice(1);
-    let added=0;
-    lines.forEach(line=>{
-      const cells=line.split(",").map(c=>c.replace(/^"|"$/g,"").trim());
-      if(cells[0]&&!isNaN(parseFloat(cells[2]))){
-        items.push({id:Date.now()+added,name:cells[0],category:cells[1]||"Entrees",price:parseFloat(cells[2]),sku:(cells[3]||"").toUpperCase(),available:(cells[4]||"Yes")!=="No",modifiers:cells[5]||"",station:STATIONS[cells[1]]||"Grill",stock:20}); added++;
-      }
-    });
-    save(); audit(`Imported ${added} menu items from CSV`); render(); renderExtras(); alert(`Imported ${added} items`);
+  const idx = {
+    name: col("name", 0), category: col("category", 1), price: col("price", 2),
+    sku: col("sku", 3), available: col("available", 4), modifiers: col("modifiers", 5),
+    station: col("station", 6), stock: col("stock", 7), favorite: col("favorite", 8),
+  };
+  const existingSkus = new Set(state.items.map((i) => i.sku).filter(Boolean));
+  let added = 0, skipped = 0;
+  rows.slice(1).forEach((cells) => {
+    const name = (cells[idx.name] || "").trim();
+    const price = parseFloat(cells[idx.price]);
+    const sku = (cells[idx.sku] || "").trim().toUpperCase();
+    if (!name || Number.isNaN(price) || price < 0 || (sku && existingSkus.has(sku))) {
+      skipped += 1; return;
+    }
+    const category = CATEGORIES.includes((cells[idx.category] || "").trim())
+      ? cells[idx.category].trim() : "Entrees";
+    state.items.push(normalizeItem({
+      id: uid(), name, category, price, sku,
+      available: (cells[idx.available] || "Yes").trim().toLowerCase() !== "no",
+      modifiers: (cells[idx.modifiers] || "").trim(),
+      station: (cells[idx.station] || "").trim(),
+      stock: parseInt(cells[idx.stock], 10),
+      favorite: (cells[idx.favorite] || "").trim().toLowerCase() === "yes",
+    }));
+    if (sku) existingSkus.add(sku);
+    added += 1;
   });
-});
-renderExtras();
-
-
-// ===== Advanced POS extras =====
-function renderPosAdvanced(){
-  const byCat={},byHour={};
-  sales.forEach(o=>{const h=new Date(o.at).getHours();byHour[h]=(byHour[h]||0)+o.total;});
-  check.forEach(c=>byCat[c.category]=(byCat[c.category]||0)+c.price);
-  const maxC=Math.max(1,...Object.values(byCat));
-  document.getElementById("cat-sales").innerHTML=Object.keys(byCat).length?Object.entries(byCat).map(([c,v])=>
-    `<div class="bar-row"><span class="bar-label">${escapeHtml(c)}</span><span class="bar-track"><span class="bar" style="width:${Math.round(v/maxC*100)}%"></span></span><span class="bar-count">${money(v)}</span></div>`).join("")
-    :"<p class='muted'>Add items to a check to see category revenue.</p>";
-  document.getElementById("hourly").innerHTML=Object.keys(byHour).length?Object.entries(byHour).map(([h,v])=>`<p>${h}:00 — <b>${money(v)}</b></p>`).join(""):"<p class='muted'>Close checks to build hourly sales.</p>";
-  document.getElementById("table-info").textContent=`Table ${document.getElementById("table-num").value} • Server: ${document.getElementById("server-name").value||"—"} • Items on check: ${check.length}`;
+  persist.items();
+  audit(`Imported ${added} menu items from CSV (${skipped} skipped)`);
+  render();
+  toast(`Imported ${added} item${added === 1 ? "" : "s"}${skipped ? `, skipped ${skipped} (duplicate SKU or invalid row)` : ""}.`,
+    added ? "success" : "error");
 }
-document.getElementById("void-btn").onclick=()=>{if(role!=="Manager")return alert("Manager PIN required (9999)");const removed=check.pop();audit(`Voided ${removed?removed.name:"nothing"}`);renderExtras();renderPosAdvanced();};
-document.getElementById("comp-btn").onclick=()=>{if(role!=="Manager")return alert("Manager PIN required (9999)");document.getElementById("discount").value=100;audit("Comped check 100%");renderExtras();renderPosAdvanced();};
-["table-num","server-name"].forEach(id=>document.getElementById(id).addEventListener("input",renderPosAdvanced));
-const _renderExtras2=renderExtras;renderExtras=function(){_renderExtras2();renderPosAdvanced();};renderExtras();
+
+function zReportText() {
+  const { start, sales } = zPeriodSales();
+  const sum = summarize(sales);
+  const pay = Object.entries(sum.payments)
+    .map(([m, p]) => `  ${m}: ${p.count} checks, ${money(p.amount)}`).join("\n") || "  (none)";
+  const cats = topEntries(sum.byCategory)
+    .map(([c, v]) => `  ${c}: ${money(v)}`).join("\n") || "  (none)";
+  return [
+    "POS MENU MANAGER — Z-REPORT",
+    `Period: ${start.toLocaleString()} → ${new Date().toLocaleString()}`,
+    "--------------------------------",
+    `Checks closed:     ${sum.checks}`,
+    `Items sold:        ${sum.itemsSold}`,
+    `Gross subtotal:    ${money(sum.subtotal)}`,
+    `Discounts & comps: -${money(sum.discount)} (${sum.comps} comps)`,
+    `Voided:            ${money(sum.voids)}`,
+    `Tax collected:     ${money(sum.tax)}`,
+    `Tips:              ${money(sum.tips)}`,
+    `NET REVENUE:       ${money(sum.revenue)}`,
+    `Average check:     ${money(sum.avgCheck)}`,
+    "Payments:", pay,
+    "Revenue by category:", cats,
+    "--------------------------------",
+    "(Sample demo data)",
+  ].join("\n");
+}
+
+/* ---------- 11. Central action dispatch ---------- */
+const ACTIONS = {
+  "nav": (el) => setView(el.dataset.view),
+  "modal-close": () => closeModal(),
+
+  "login": () => {
+    const pin = $("pin").value.trim();
+    const role = PINS[pin];
+    $("pin").value = "";
+    if (!role) {
+      audit("Failed login attempt");
+      toast("That PIN isn't recognized. Demo PINs: Server 1234, Manager 9999.", "error");
+      return;
+    }
+    state.role = role;
+    audit(`Logged in as ${role}`);
+    render();
+    toast(`Logged in as ${role}.`, "success");
+  },
+  "logout": () => {
+    audit(`Logged out (${state.role})`);
+    state.role = "Guest";
+    render();
+    toast("Logged out. Browsing as Guest.");
+  },
+  "toggle-happy": () => {
+    if (!requireServe("override happy hour")) return;
+    state.happyOverride = state.happyOverride === null ? !happyNow() : null;
+    audit(state.happyOverride === null
+      ? "Happy hour returned to schedule"
+      : `Happy hour manually turned ${state.happyOverride ? "ON" : "OFF"}`);
+    render();
+    toast(state.happyOverride === null
+      ? "Happy hour follows the clock again."
+      : `Happy hour ${state.happyOverride ? "ON" : "OFF"} (manual override).`);
+  },
+
+  /* Order */
+  "order-cat": (el) => { state.orderCat = el.dataset.cat; renderOrder(); },
+  "toggle-fav": (el, event) => {
+    event.stopPropagation();
+    const item = state.items.find((i) => String(i.id) === el.dataset.id);
+    if (!item) return;
+    item.favorite = !item.favorite;
+    persist.items();
+    render();
+    toast(item.favorite ? `${item.name} pinned to Favorites.` : `${item.name} removed from Favorites.`);
+  },
+  "add-item": (el) => {
+    const item = state.items.find((i) => String(i.id) === el.dataset.id);
+    if (!item) return;
+    if (!item.available) { toast(`${item.name} is 86'd and can't be ordered.`, "error"); return; }
+    openModifierPicker(item);
+  },
+  "add-combo": (el) => {
+    const combo = COMBOS[Number(el.dataset.index)];
+    const check = activeCheck();
+    addLineToCheck({
+      itemId: null, name: combo.name, category: "Combo", station: "Grill",
+      unitPrice: priceFor({ price: combo.price, category: "Combo" }, check.outlet, false, state.settings),
+      qty: 1, mods: [...combo.parts], note: "", components: [...combo.parts],
+    });
+    toast(`${combo.name} added to Table ${check.table}.`, "success");
+  },
+  "switch-check": (el) => { state.activeCheckId = el.dataset.id; render(); },
+  "new-check": () => {
+    const check = newCheck();
+    state.checks.push(check);
+    state.activeCheckId = check.id;
+    persist.checks();
+    render();
+    toast(`New check opened for Table ${check.table}.`);
+  },
+  "line-inc": (el) => {
+    const line = activeCheck().lines.find((l) => l.id === el.dataset.id);
+    if (line) { line.qty = Math.min(50, line.qty + 1); persist.checks(); render(); }
+  },
+  "line-dec": (el) => {
+    const check = activeCheck();
+    const line = check.lines.find((l) => l.id === el.dataset.id);
+    if (!line) return;
+    if (line.qty <= 1) {
+      check.lines = check.lines.filter((l) => l.id !== line.id);
+    } else {
+      line.qty -= 1;
+      if (line.qty < line.sentQty) {
+        line.sentQty = line.qty;
+        toast(`${line.name} was already fired — tell the kitchen about the change.`, "error");
+      }
+    }
+    persist.checks(); render();
+  },
+  "line-remove": (el) => {
+    const check = activeCheck();
+    const line = check.lines.find((l) => l.id === el.dataset.id);
+    if (line?.sentQty > 0) toast(`${line.name} was already fired — tell the kitchen.`, "error");
+    check.lines = check.lines.filter((l) => l.id !== el.dataset.id);
+    persist.checks(); render();
+  },
+  "send-kitchen": () => sendToKitchen(),
+  "pay": () => openPayment(),
+  "print-receipt": () => {
+    const check = activeCheck();
+    if (!check.lines.length) { toast("Nothing to print — the check is empty.", "error"); return; }
+    printText(receiptText(check, checkTotals(check), null));
+  },
+  "void-last": () => {
+    if (!requireManager("void items")) return;
+    const check = activeCheck();
+    const removed = check.lines.pop();
+    if (!removed) { toast("Nothing to void — the check is empty."); return; }
+    check.voidTotal = round2((check.voidTotal || 0) + removed.unitPrice * removed.qty);
+    audit(`Voided ${removed.qty}× ${removed.name} (${money(removed.unitPrice * removed.qty)}) on Table ${check.table}`);
+    persist.checks(); render();
+    toast(`Voided ${removed.name}.`, "success");
+  },
+  "comp": () => {
+    if (!requireManager("comp checks")) return;
+    const check = activeCheck();
+    if (!check.lines.length) { toast("Nothing to comp — the check is empty."); return; }
+    check.discountPct = 100;
+    check.comped = true;
+    audit(`Comped Table ${check.table} check (${money(checkTotals(check).subtotal)} subtotal)`);
+    persist.checks(); render();
+    toast(`Table ${check.table} comped 100%. Tax and tip are $0 on a full comp.`, "success");
+  },
+  "clear-check": async () => {
+    const check = activeCheck();
+    if (!check.lines.length) {
+      if (state.checks.length > 1) {
+        state.checks = state.checks.filter((c) => c.id !== check.id);
+        state.activeCheckId = state.checks[0].id;
+        persist.checks(); render();
+        toast(`Empty Table ${check.table} tab closed.`);
+      } else toast("The check is already empty.");
+      return;
+    }
+    const fired = check.lines.some((l) => l.sentQty > 0);
+    const ok = await confirmDialog("Clear this check?",
+      `Remove all ${check.lines.length} line(s) from Table ${check.table}?`
+      + (fired ? " Some items were already fired to the kitchen." : ""), "Clear check");
+    if (!ok) return;
+    audit(`Cleared Table ${check.table} check (${money(checkTotals(check).total)})`);
+    check.lines = [];
+    check.discountPct = 0;
+    check.comped = false;
+    check.voidTotal = 0;
+    persist.checks(); render();
+    toast(`Table ${check.table} check cleared.`);
+  },
+
+  /* Menu */
+  "menu-add": (el) => { setView("order"); ACTIONS["add-item"](el); },
+  "menu-edit": (el) => editItem(el.dataset.id),
+  "cancel-edit": () => resetItemForm(),
+  "menu-toggle": (el) => {
+    if (!requireServe("86 or restore items")) return;
+    const item = state.items.find((i) => String(i.id) === el.dataset.id);
+    if (!item) return;
+    item.available = !item.available;
+    audit(`${item.available ? "Restored" : "86'd"} ${item.name}`);
+    persist.items(); render();
+    toast(item.available ? `${item.name} is available again.` : `${item.name} is 86'd.`);
+  },
+  "menu-delete": async (el) => {
+    if (!requireManager("delete menu items")) return;
+    const item = state.items.find((i) => String(i.id) === el.dataset.id);
+    if (!item) return;
+    if (!await confirmDialog("Delete menu item?", `Delete ${item.name} (${item.sku || "no SKU"}) from the menu?`, "Delete")) return;
+    state.items = state.items.filter((i) => i.id !== item.id);
+    audit(`Deleted menu item ${item.name}`);
+    persist.items(); render();
+    toast(`${item.name} deleted.`);
+  },
+  "export-menu": () => exportMenu(),
+  "export-sales": () => exportSales(),
+  "export-reorder": () => exportReorder(),
+  "reset-menu": async () => {
+    if (!requireManager("reset the menu")) return;
+    if (!await confirmDialog("Reset sample menu?",
+      "Replace the current menu with the 55 sample items? Sales history and open checks are kept.", "Reset menu")) return;
+    state.items = sampleItems();
+    audit("Reset menu to sample data");
+    persist.items(); resetItemForm(); render();
+    toast("Sample menu restored (55 items).", "success");
+  },
+  "clear-sales": async () => {
+    if (!requireManager("clear sales history")) return;
+    if (!await confirmDialog("Clear sales history?",
+      `Delete all ${state.sales.length} closed checks and Z-report history? This cannot be undone.`, "Clear history")) return;
+    state.sales = [];
+    state.zreports = [];
+    state.settings.lastZAt = null;
+    audit("Cleared sales history");
+    persist.sales(); persist.zreports(); persist.settings(); render();
+    toast("Sales history cleared.");
+  },
+
+  /* Kitchen */
+  "kitchen-station": (el) => { state.kitchenStation = el.dataset.station; renderKitchen(); },
+  "ticket-advance": (el) => {
+    const ticket = state.kitchen.find((t) => t.id === el.dataset.id);
+    if (!ticket || !TICKET_FLOW[ticket.status]) return;
+    ticket.status = TICKET_FLOW[ticket.status][0];
+    ticket.updatedAt = new Date().toISOString();
+    persist.kitchen(); render();
+    if (ticket.status === "ready") toast(`Table ${ticket.table} ticket is ready to run.`, "success");
+    if (ticket.status === "done") toast(`Table ${ticket.table} ticket bumped.`);
+  },
+  "ticket-recall": (el) => {
+    const ticket = state.kitchen.find((t) => t.id === el.dataset.id);
+    if (!ticket) return;
+    ticket.status = "preparing";
+    persist.kitchen(); render();
+    toast(`Table ${ticket.table} ticket recalled to preparing.`);
+  },
+
+  /* Reports / Admin */
+  "report-scope": (el) => { state.reportScope = el.dataset.scope; renderReports(); },
+  "print-z": () => printText(zReportText()),
+  "close-day": async () => {
+    if (!requireManager("run Z-out")) return;
+    const { sales } = zPeriodSales();
+    const sum = summarize(sales);
+    if (!await confirmDialog("Close the day (Z-out)?",
+      `Archive this period (${sum.checks} checks, ${money(sum.revenue)}) and start a fresh Z period? Sales records are kept for reporting.`,
+      "Close day")) return;
+    state.zreports.push({
+      at: new Date().toISOString(), checks: sum.checks, revenue: sum.revenue,
+      tax: sum.tax, tips: sum.tips, discount: sum.discount,
+    });
+    state.settings.lastZAt = new Date().toISOString();
+    audit(`Z-out: ${sum.checks} checks, ${money(sum.revenue)} net revenue`);
+    persist.zreports(); persist.settings(); render();
+    toast("Day closed. Z-report archived; a new period has started.", "success");
+  },
+  "stock-inc": (el) => adjustStock(el.dataset.id, 1),
+  "stock-dec": (el) => adjustStock(el.dataset.id, -1),
+  "stock-restock": (el) => {
+    if (!requireManager("adjust inventory")) return;
+    const item = state.items.find((i) => String(i.id) === el.dataset.id);
+    if (!item) return;
+    item.stock = Math.max(item.stock, state.settings.lowStock * 3);
+    if (item.stock > 0 && !item.available) item.available = true;
+    audit(`Restocked ${item.name} to ${item.stock}`);
+    persist.items(); render();
+    toast(`${item.name} restocked to ${item.stock}.`, "success");
+  },
+};
+function adjustStock(id, delta) {
+  if (!requireManager("adjust inventory")) return;
+  const item = state.items.find((i) => String(i.id) === String(id));
+  if (!item) return;
+  item.stock = Math.max(0, item.stock + delta);
+  if (item.stock === 0 && item.available) {
+    item.available = false;
+    audit(`Auto-86: ${item.name} is out of stock`);
+  }
+  if (item.stock > 0 && delta > 0 && !item.available) item.available = true;
+  persist.items(); render();
+}
+
+/* ---------- 12. Event wiring & init ---------- */
+function bindEvents() {
+  document.addEventListener("click", (event) => {
+    const el = event.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    const handler = ACTIONS[el.dataset.action];
+    if (handler) handler(el, event);
+  });
+  // Keyboard activation for item cards (div[role=button])
+  document.addEventListener("keydown", (event) => {
+    const card = event.target.closest?.(".item-card");
+    if (card && (event.key === "Enter" || event.key === " ")
+        && event.target === card) {
+      event.preventDefault();
+      ACTIONS["add-item"](card, event);
+    }
+    if (event.key === "Enter" && event.target.id === "pin") ACTIONS.login();
+  });
+
+  $("order-search").addEventListener("input", (e) => {
+    state.orderQuery = e.target.value;
+    renderOrder();
+    $("order-search").focus();
+  });
+  $("search").addEventListener("input", (e) => { state.menuQuery = e.target.value; renderMenu(); });
+  $("filter-category").addEventListener("change", (e) => { state.menuCat = e.target.value; renderMenu(); });
+  $("category").addEventListener("change", (e) => {
+    if (!$("item-id").value) $("station").value = CATEGORY_STATION[e.target.value] || "Grill";
+  });
+  $("item-form").addEventListener("submit", submitItemForm);
+  $("import").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) importMenu(file);
+    e.target.value = "";
+  });
+
+  // Active-check meta + adjustments
+  const checkField = (id, apply) => {
+    $(id).addEventListener("input", (e) => {
+      apply(activeCheck(), e.target.value);
+      persist.checks();
+      renderTopbar();
+      renderCheckPanel();
+    });
+    $(id).addEventListener("blur", () => renderCheckPanel());
+  };
+  checkField("table-num", (c, v) => { c.table = clamp(Math.trunc(Number(v) || 1), 1, 999); });
+  checkField("server-name", (c, v) => { c.server = v; });
+  checkField("guest-count", (c, v) => { c.guests = clamp(Math.trunc(Number(v) || 1), 1, 50); });
+  checkField("discount", (c, v) => {
+    c.discountPct = clamp(Number(v) || 0, 0, 100);
+    if (c.discountPct < 100) c.comped = false;
+  });
+  checkField("split", (c, v) => { c.split = clamp(Math.trunc(Number(v) || 1), 1, 20); });
+  $("tip").addEventListener("change", (e) => {
+    activeCheck().tipPct = clamp(Number(e.target.value) || 0, 0, 100);
+    persist.checks(); renderCheckPanel();
+  });
+  $("outlet").addEventListener("change", (e) => {
+    activeCheck().outlet = e.target.value;
+    persist.checks(); render();
+    toast(`Table ${activeCheck().table} is now on ${OUTLETS[e.target.value].label} pricing. Items already on the check keep their price.`);
+  });
+
+  $("settings-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!requireManager("change settings")) return;
+    state.settings = {
+      ...state.settings,
+      taxRate: clamp(Number($("set-tax").value), 0, 25),
+      lowStock: clamp(Math.trunc(Number($("set-lowstock").value) || 0), 0, 100),
+      happyStart: clamp(Math.trunc(Number($("set-happy-start").value)), 0, 23),
+      happyEnd: clamp(Math.trunc(Number($("set-happy-end").value)), 0, 23),
+      happyDiscount: clamp(Number($("set-happy-discount").value) || 0, 0, 90),
+    };
+    audit(`Settings updated (tax ${state.settings.taxRate}%, happy hour ${hourLabel(state.settings.happyStart)}–${hourLabel(state.settings.happyEnd)} −${state.settings.happyDiscount}%)`);
+    persist.settings(); render();
+    toast("Settings saved.", "success");
+  });
+
+  // Clock, happy-hour boundary, kitchen timers
+  let lastHappy = happyNow();
+  setInterval(() => {
+    renderTopbar();
+    const nowHappy = happyNow();
+    const modalOpen = $("modal").open;
+    if (!modalOpen && (nowHappy !== lastHappy || state.view === "kitchen")) render();
+    lastHappy = nowHappy;
+  }, 30000);
+}
+
+function init() {
+  const hourOptions = Array.from({ length: 24 }, (_, h) =>
+    `<option value="${h}">${hourLabel(h)}</option>`).join("");
+  $("set-happy-start").innerHTML = hourOptions;
+  $("set-happy-end").innerHTML = hourOptions;
+  bindEvents();
+  persist.checks();
+  setView("dashboard");
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+}
+// Exposed for the Node sanity tests; harmless in the browser.
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    SAMPLE, DEFAULT_SETTINGS, round2, clamp, money, escapeHtml,
+    normalizeItem, normalizeSale, normalizeAudit, isHappyHour,
+    priceFor, parseModifiers, computeTotals, summarize, parseCSV, toCSV,
+  };
+}

@@ -3,158 +3,419 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="POS Menu Manager — menu programming, order taking, kitchen display, inventory and sales reporting for a casino café. Sample data demo.">
 <title>POS Menu Manager</title>
 <link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1220'/%3E%3Cpath d='M9 23V9h7a5 5 0 0 1 0 10h-7' stroke='%2338bdf8' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
-<header>
-  <h1>POS Menu Manager</h1>
-  <p>Add, edit, search, and export restaurant menu items — like programming a digital POS menu.</p>
-</header>
 
-<main>
-  <section class="card">
-    <h2>Dashboard</h2>
-    <div class="stats" id="stats"></div>
-    <h3>Items by Category</h3>
-    <div id="chart"></div>
-  </section>
-  <section class="card">
-    <h2 id="form-title">Add Menu Item</h2>
-    <form id="item-form">
-      <input type="hidden" id="item-id">
-      <label>Item name
-        <input id="name" required placeholder="e.g. Cheeseburger">
-      </label>
-      <label>Category
-        <select id="category">
-          <option>Appetizers</option>
-          <option>Entrees</option>
-          <option>Sides</option>
-          <option>Drinks</option>
-          <option>Desserts</option>
-          <option>Breakfast</option>
-        </select>
-      </label>
-      <label>Price ($)
-        <input id="price" type="number" step="0.01" min="0" required placeholder="12.99">
-      </label>
-      <label>SKU / PLU
-        <input id="sku" placeholder="e.g. ENT-001">
-      </label>
-      <label>Modifiers (comma separated, +$ optional)
-        <input id="modifiers" placeholder="e.g. Add cheese +1.50, No onions, Medium rare">
-      </label>
-      <label class="check">
-        <input id="available" type="checkbox" checked> Available
-      </label>
-      <div class="row">
-        <button type="submit" id="save-btn">Add Item</button>
-        <button type="button" id="cancel-btn" class="secondary" hidden>Cancel Edit</button>
+<!-- Inline SVG icon sprite (no external assets) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></symbol>
+    <symbol id="i-receipt" viewBox="0 0 24 24"><path d="M6 2h12v20l-2-1.5L14 22l-2-1.5L10 22l-2-1.5L6 22z"/><path d="M9 7h6M9 11h6M9 15h4"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M4 17h16M5 17a7 7 0 0 1 14 0M12 10V8M10 8h4M3 21h18"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17.5v.5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 22c4 0 7-2.9 7-7 0-3-2-5.5-3.5-7C14 6.5 13 4.5 13 2c-3 2-5 4.5-5 8-1-.5-1.7-1.3-2-2.5C5.4 9 5 11 5 13c0 5 3 9 7 9z"/></symbol>
+    <symbol id="i-cup" viewBox="0 0 24 24"><path d="M5 8h11v6a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h2a3 3 0 0 1 0 6h-2M8 2v3M12 2v3"/></symbol>
+    <symbol id="i-cake" viewBox="0 0 24 24"><path d="M4 21h16M5 21v-6h14v6M5 15c2 1.5 4-1.5 7 0s5-1.5 7 0M12 11V8M12 5a1.6 1.6 0 1 0 0 .01"/></symbol>
+    <symbol id="i-egg" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><circle cx="12" cy="13" r="3"/></symbol>
+    <symbol id="i-bowl" viewBox="0 0 24 24"><path d="M3 12h18a9 9 0 0 1-18 0zM8 8c0-2 2-2 2-4M13 8c0-2 2-2 2-4"/></symbol>
+    <symbol id="i-fries" viewBox="0 0 24 24"><path d="M6 10h12l-1.5 11h-9zM9 10V4M12 10V2M15 10V4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  </defs>
+</svg>
+
+<div class="shell">
+  <!-- ===== Sidebar ===== -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">P</span>
+      <span class="brand-text"><strong>POS Menu Manager</strong><small>Casino Café · Demo</small></span>
+    </div>
+    <nav class="nav" aria-label="Primary">
+      <button type="button" class="nav-item" data-action="nav" data-view="dashboard"><svg class="icon"><use href="#i-grid"/></svg><span>Dashboard</span></button>
+      <button type="button" class="nav-item" data-action="nav" data-view="order"><svg class="icon"><use href="#i-receipt"/></svg><span>Order</span><span class="nav-badge" id="nav-open-checks" hidden></span></button>
+      <button type="button" class="nav-item" data-action="nav" data-view="menu"><svg class="icon"><use href="#i-book"/></svg><span>Menu</span></button>
+      <button type="button" class="nav-item" data-action="nav" data-view="kitchen"><svg class="icon"><use href="#i-bell"/></svg><span>Kitchen</span><span class="nav-badge" id="nav-kitchen" hidden></span></button>
+      <button type="button" class="nav-item" data-action="nav" data-view="reports"><svg class="icon"><use href="#i-chart"/></svg><span>Reports</span></button>
+      <button type="button" class="nav-item" data-action="nav" data-view="admin"><svg class="icon"><use href="#i-gear"/></svg><span>Admin</span></button>
+    </nav>
+    <div class="sidebar-foot">
+      <p>Sample menu data for demonstration — not any property's actual menu or prices.</p>
+      <p class="sidebar-credit">Built by Binyam Dirar</p>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <!-- ===== Top bar ===== -->
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="view-title">Dashboard</h1>
+        <p id="view-subtitle">Today at a glance</p>
       </div>
-    </form>
-  </section>
-
-  <section class="card">
-    <div class="row space">
-      <h2>Menu Items <span id="count"></span></h2>
-      <div class="row">
-        <button id="export-btn" class="secondary">Export CSV</button>
-        <button id="reset-btn" class="secondary">Reset Sample Data</button>
+      <div class="topbar-tools">
+        <span class="clock" id="clock" aria-label="Current time"></span>
+        <span class="pill" id="happy-pill"></span>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-happy" id="happy-btn">Happy hour</button>
+        <div class="auth" id="auth-box">
+          <span class="pill pill-role" id="role-pill">Guest</span>
+          <label class="sr-only" for="pin">Staff PIN</label>
+          <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN" maxlength="8">
+          <button type="button" class="btn btn-primary btn-sm" data-action="login" id="login-btn">Log in</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="logout" id="logout-btn" hidden>Log out</button>
+        </div>
       </div>
-    </div>
-    <div class="row">
-      <input id="search" placeholder="Search name, category, or SKU...">
-      <select id="filter-category">
-        <option value="">All categories</option>
-        <option>Appetizers</option>
-        <option>Entrees</option>
-        <option>Sides</option>
-        <option>Drinks</option>
-        <option>Desserts</option>
-        <option>Breakfast</option>
-      </select>
-    </div>
-    <table>
-      <thead>
-        <tr><th>Name</th><th>Category</th><th>Price</th><th>SKU</th><th>Status</th><th>Actions</th></tr>
-      </thead>
-      <tbody id="items-body"></tbody>
-    </table>
-    <p id="empty" hidden>No items match. Add one above or clear your search.</p>
-    <p class="muted" id="summary"></p>
-  </section>
+    </header>
 
-  <section class="card" id="pos-card">
-    <h2>Order Taking</h2>
-    <div class="row">
-      <label>Outlet
-        <select id="outlet"><option value="1">Café</option><option value="1.15">Steakhouse (+15%)</option><option value="0.9">Bar Happy Menu (-10%)</option></select>
-      </label>
-      <label>Staff PIN (1234 server / 9999 manager)
-        <input id="pin" type="password" inputmode="numeric" placeholder="PIN">
-      </label>
-      <button type="button" id="login-btn">Log In</button>
-      <span id="role" class="badge on">Guest</span>
-      <span id="happy" class="badge off">Happy Hour OFF</span>
-      <button type="button" id="happy-btn" class="secondary">Toggle Happy Hour</button>
-    </div>
-    <div class="row">
-      <button type="button" class="secondary combo" data-combo="Burger Combo|Cheeseburger,French Fries,Soda|19.99">Burger Combo $19.99</button>
-      <button type="button" class="secondary combo" data-combo="Steak Dinner Combo|Ribeye Steak,Mashed Potatoes,House Wine|44.99">Steak Dinner Combo $44.99</button>
-      <button type="button" class="secondary combo" data-combo="Breakfast Combo|Pancakes,Coffee,Orange Juice|15.99">Breakfast Combo $15.99</button>
-    </div>
-    <div id="modifier-picker"></div>
-    <h3>Guest Check</h3>
-    <div id="check"></div>
-    <div class="row">
-      <label>Tip % <select id="tip"><option>0</option><option>15</option><option selected>18</option><option>20</option><option>25</option></select></label>
-      <label>Discount % <input id="discount" type="number" min="0" max="100" value="0"></label>
-      <label>Split check <input id="split" type="number" min="1" value="1"></label>
-    </div>
-    <p id="totals" class="totals"></p>
-    <div class="row">
-      <button type="button" id="pay-btn">Pay &amp; Close Check</button>
-      <button type="button" id="print-btn" class="secondary">Print Receipt</button>
-      <button type="button" id="clear-check" class="secondary">Clear Check</button>
-    </div>
-    <pre id="receipt"></pre>
-  </section>
+    <main class="content" id="content">
 
-  <section class="card">
-    <h2>Kitchen Routing</h2>
-    <div id="kitchen"></div>
-  </section>
+      <!-- ===== Dashboard ===== -->
+      <section class="view" id="view-dashboard" aria-label="Dashboard">
+        <div class="kpi-grid" id="kpi-grid"></div>
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head"><h2>Revenue by category</h2><span class="card-sub">Today</span></div>
+            <div id="dash-cat-chart"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2>Hourly sales</h2><span class="card-sub">Today</span></div>
+            <div id="dash-hourly"></div>
+          </article>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-head"><h2>Top movers</h2><span class="card-sub">All time</span></div>
+            <div id="dash-top"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2>Needs attention</h2></div>
+            <div id="dash-alerts"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2>Menu health</h2></div>
+            <div id="dash-menu-health"></div>
+          </article>
+        </div>
+        <article class="card">
+          <div class="card-head"><h2>Recent closed checks</h2>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="nav" data-view="reports">View reports</button></div>
+          <div class="table-wrap" id="dash-recent"></div>
+        </article>
+      </section>
 
-  <section class="card">
-    <h2>Inventory &amp; Reports</h2>
-    <div id="inventory"></div>
-    <h3>Sales Report</h3>
-    <div id="report"></div>
-    <div class="row">
-      <label>Import menu CSV <input id="import" type="file" accept=".csv"></label>
-    </div>
-    <h3>Audit Log</h3>
-    <div id="audit"></div>
-  </section>
+      <!-- ===== Order ===== -->
+      <section class="view" id="view-order" aria-label="Order taking" hidden>
+        <div class="order-layout">
+          <div class="order-menu">
+            <div class="toolbar">
+              <label class="search-box">
+                <svg class="icon"><use href="#i-search"/></svg>
+                <span class="sr-only">Search menu items</span>
+                <input id="order-search" type="search" placeholder="Search items or SKU…">
+              </label>
+              <label class="field-inline">Outlet
+                <select id="outlet" aria-label="Outlet for active check">
+                  <option value="cafe">Café</option>
+                  <option value="steakhouse">Steakhouse (+15%)</option>
+                  <option value="bar">Bar (−10%)</option>
+                </select>
+              </label>
+            </div>
+            <div class="chip-row" id="order-cats" role="group" aria-label="Filter by category"></div>
+            <div class="combo-row" id="combo-row" aria-label="Combo meals"></div>
+            <div class="item-grid" id="order-grid"></div>
+          </div>
 
-  <section class="card" id="pos-advanced">
-    <h2>Tables, Servers &amp; Sales by Category</h2>
-    <div class="row">
-      <label>Table # <input id="table-num" type="number" min="1" value="1"></label>
-      <label>Server <input id="server-name" placeholder="Server name"></label>
-      <button type="button" id="void-btn" class="secondary">Void Last Item (Manager)</button>
-      <button type="button" id="comp-btn" class="secondary">Comp Check (Manager)</button>
-    </div>
-    <p id="table-info" class="muted"></p>
-    <h3>Revenue by Category</h3>
-    <div id="cat-sales"></div>
-    <h3>Hourly Sales</h3>
-    <div id="hourly"></div>
-  </section>
-</main>
+          <aside class="check-panel card" aria-label="Guest check">
+            <div class="check-tabs" id="check-tabs" role="tablist" aria-label="Open checks"></div>
+            <div class="check-meta">
+              <label>Table #
+                <input id="table-num" type="number" min="1" max="999" inputmode="numeric">
+              </label>
+              <label>Server
+                <input id="server-name" type="text" placeholder="Server name" autocomplete="off">
+              </label>
+              <label>Guests
+                <input id="guest-count" type="number" min="1" max="50" inputmode="numeric">
+              </label>
+            </div>
+            <div class="check-lines" id="check-lines"></div>
+            <div class="check-adjust">
+              <label>Tip
+                <select id="tip">
+                  <option value="0">0%</option><option value="15">15%</option>
+                  <option value="18" selected>18%</option><option value="20">20%</option>
+                  <option value="25">25%</option>
+                </select>
+              </label>
+              <label>Discount %
+                <input id="discount" type="number" min="0" max="100" step="1" inputmode="numeric">
+              </label>
+              <label>Split
+                <input id="split" type="number" min="1" max="20" inputmode="numeric">
+              </label>
+            </div>
+            <div class="check-totals" id="check-totals" aria-live="polite"></div>
+            <div class="check-actions">
+              <button type="button" class="btn btn-secondary" data-action="send-kitchen">
+                <svg class="icon"><use href="#i-bell"/></svg> Send to kitchen</button>
+              <button type="button" class="btn btn-primary btn-lg" data-action="pay">Pay &amp; close check</button>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" data-action="print-receipt">
+                  <svg class="icon"><use href="#i-print"/></svg> Receipt</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="void-last">Void last</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="comp">Comp</button>
+                <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="clear-check">Clear</button>
+              </div>
+              <p class="hint" id="order-hint"></p>
+            </div>
+          </aside>
+        </div>
+      </section>
 
-<footer><p>Built by Binyam Dirar — POS / digital menu experience, Boyd Gaming.</p></footer>
+      <!-- ===== Menu ===== -->
+      <section class="view" id="view-menu" aria-label="Menu management" hidden>
+        <div class="grid-menu">
+          <article class="card">
+            <div class="card-head"><h2 id="form-title">Add menu item</h2></div>
+            <form id="item-form" novalidate>
+              <input type="hidden" id="item-id">
+              <label>Item name
+                <input id="name" required placeholder="e.g. Cheeseburger" autocomplete="off">
+              </label>
+              <div class="form-2">
+                <label>Category
+                  <select id="category">
+                    <option>Appetizers</option><option>Entrees</option><option>Sides</option>
+                    <option>Drinks</option><option>Desserts</option><option>Breakfast</option>
+                  </select>
+                </label>
+                <label>Kitchen station
+                  <select id="station">
+                    <option>Grill</option><option>Fryer</option><option>Bar</option><option>Pantry</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-3">
+                <label>Price ($)
+                  <input id="price" type="number" step="0.01" min="0" required placeholder="12.99" inputmode="decimal">
+                </label>
+                <label>SKU / PLU
+                  <input id="sku" placeholder="ENT-001" autocomplete="off">
+                </label>
+                <label>Stock
+                  <input id="stock" type="number" min="0" step="1" value="20" inputmode="numeric">
+                </label>
+              </div>
+              <label>Modifiers <span class="label-note">comma separated, +$ optional</span>
+                <input id="modifiers" placeholder="Add cheese +1.50, No onions, Medium rare" autocomplete="off">
+              </label>
+              <div class="form-checks">
+                <label class="check"><input id="available" type="checkbox" checked> Available</label>
+                <label class="check"><input id="favorite" type="checkbox"> Favorite / quick key</label>
+              </div>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary" id="save-btn">Add item</button>
+                <button type="button" class="btn btn-ghost" id="cancel-btn" data-action="cancel-edit" hidden>Cancel edit</button>
+              </div>
+              <p class="hint" id="menu-form-hint"></p>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h2>Menu items <span class="card-sub" id="count"></span></h2>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" data-action="export-menu">Export CSV</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="reset-menu">Reset sample data</button>
+              </div>
+            </div>
+            <div class="toolbar">
+              <label class="search-box">
+                <svg class="icon"><use href="#i-search"/></svg>
+                <span class="sr-only">Search menu</span>
+                <input id="search" type="search" placeholder="Search name, category, or SKU…">
+              </label>
+              <label class="sr-only" for="filter-category">Filter by category</label>
+              <select id="filter-category" class="select-auto">
+                <option value="">All categories</option>
+                <option>Appetizers</option><option>Entrees</option><option>Sides</option>
+                <option>Drinks</option><option>Desserts</option><option>Breakfast</option>
+              </select>
+            </div>
+            <p class="summary-line" id="summary"></p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr>
+                  <th scope="col">Item</th><th scope="col">Category</th><th scope="col" class="num">Price</th>
+                  <th scope="col">SKU</th><th scope="col" class="num">Stock</th><th scope="col">Status</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr></thead>
+                <tbody id="items-body"></tbody>
+              </table>
+              <div class="empty-state" id="menu-empty" hidden>
+                <p><strong>No items match.</strong></p>
+                <p>Try a different search, or add the item with the form.</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ===== Kitchen ===== -->
+      <section class="view" id="view-kitchen" aria-label="Kitchen display" hidden>
+        <div class="toolbar">
+          <div class="chip-row" id="kitchen-stations" role="group" aria-label="Filter by station"></div>
+          <span class="toolbar-note" id="kitchen-summary"></span>
+        </div>
+        <div class="kitchen-board" id="kitchen-board"></div>
+      </section>
+
+      <!-- ===== Reports ===== -->
+      <section class="view" id="view-reports" aria-label="Sales reports" hidden>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Report range">
+            <button type="button" data-action="report-scope" data-scope="today">Today</button>
+            <button type="button" data-action="report-scope" data-scope="all">All time</button>
+          </div>
+          <span class="toolbar-note" id="report-note"></span>
+        </div>
+        <div class="kpi-grid" id="report-kpis"></div>
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head"><h2>Revenue by category</h2></div>
+            <div id="report-cat"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2>Hourly sales</h2></div>
+            <div id="report-hourly"></div>
+          </article>
+        </div>
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head"><h2>Top movers</h2></div>
+            <div id="report-top"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2>Payment &amp; adjustments</h2></div>
+            <div id="report-payments"></div>
+          </article>
+        </div>
+        <article class="card">
+          <div class="card-head">
+            <h2>End-of-day Z-report</h2>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="print-z">
+                <svg class="icon"><use href="#i-print"/></svg> Print Z-report</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="close-day">Close day (Z-out)</button>
+            </div>
+          </div>
+          <div id="z-report"></div>
+          <div id="z-history"></div>
+        </article>
+      </section>
+
+      <!-- ===== Admin ===== -->
+      <section class="view" id="view-admin" aria-label="Administration" hidden>
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head"><h2>Settings</h2><span class="card-sub">Manager</span></div>
+            <form id="settings-form">
+              <div class="form-2">
+                <label>Tax rate %
+                  <input id="set-tax" type="number" min="0" max="25" step="0.001" inputmode="decimal">
+                </label>
+                <label>Low-stock threshold
+                  <input id="set-lowstock" type="number" min="0" max="100" step="1" inputmode="numeric">
+                </label>
+              </div>
+              <div class="form-3">
+                <label>Happy hour starts
+                  <select id="set-happy-start"></select>
+                </label>
+                <label>Happy hour ends
+                  <select id="set-happy-end"></select>
+                </label>
+                <label>Happy discount %
+                  <input id="set-happy-discount" type="number" min="0" max="90" step="1" inputmode="numeric">
+                </label>
+              </div>
+              <p class="hint">Happy hour applies to Drinks and Appetizers. Outlet pricing: Café ×1.00, Steakhouse ×1.15, Bar ×0.90.</p>
+              <button type="submit" class="btn btn-primary">Save settings</button>
+              <p class="hint" id="settings-hint"></p>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head"><h2>Data</h2><span class="card-sub">Manager</span></div>
+            <div class="stack">
+              <label class="file-label">Import menu CSV
+                <input id="import" type="file" accept=".csv,text/csv">
+              </label>
+              <p class="hint">Columns: Name, Category, Price, SKU, Available, Modifiers, Station, Stock, Favorite.
+                Rows whose SKU already exists are skipped. Quoted fields with commas are supported.</p>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" data-action="export-menu">Export menu CSV</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="export-sales">Export sales CSV</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="reset-menu">Reset sample menu</button>
+                <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="clear-sales">Clear sales history</button>
+              </div>
+              <p class="hint">Demo PINs — Server <strong>1234</strong> · Manager <strong>9999</strong>.
+                Guests can browse and build a check; sending to kitchen and payment need Server or Manager;
+                menu edits, settings, voids, comps and Z-out need Manager.</p>
+            </div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Inventory</h2>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="export-reorder">Export reorder list</button>
+          </div>
+          <div id="reorder-summary"></div>
+          <div class="table-wrap" id="inventory-wrap"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2>Audit log</h2><span class="card-sub">Most recent first</span></div>
+          <div id="audit-list"></div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>POS Menu Manager · Sample casino-café data for demonstration only — not Boyd Gaming's actual menu or prices.
+        Data is stored locally in your browser.</p>
+    </footer>
+  </div>
+</div>
+
+<!-- Generic modal (modifier picker, payment, confirm) -->
+<dialog id="modal" aria-labelledby="modal-title">
+  <div class="modal-head">
+    <h2 id="modal-title">Dialog</h2>
+    <button type="button" class="icon-btn" data-action="modal-close" aria-label="Close dialog">
+      <svg class="icon"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <div class="modal-body" id="modal-body"></div>
+  <div class="modal-foot" id="modal-foot"></div>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+<div id="print-area" aria-hidden="true"></div>
+
 <script src="app.js"></script>
 </body>
 </html>
