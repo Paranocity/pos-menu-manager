@@ -47,3 +47,15 @@ python3 -m http.server 8000
 ## Author
 
 Binyam Dirar — technology support / operations, POS and digital menu systems experience (Boyd Gaming).
+
+## Advanced features
+- Dashboard: totals, available/86'd, average price, category chart
+- Modifiers with add-on pricing, editable per item
+- Order taking: guest check, modifier picker, tax (8.375%), tip, discount, split check, printable receipt
+- Happy hour (auto 4-6 PM, manual override): -25% drinks & appetizers
+- Combo meals, multiple outlets with price multipliers (Café / Steakhouse / Bar)
+- Kitchen routing by station (Grill / Fryer / Bar / Pantry)
+- Inventory counts, low-stock alerts, auto-86 at zero stock
+- Sales report: checks closed, revenue, best sellers
+- CSV import and export
+- Staff PIN login (1234 server, 9999 manager) and audit log for price changes
