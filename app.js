@@ -168,6 +168,101 @@ const timeAgo = (iso) => {
   return hrs < 24 ? `${hrs}h ago` : `${Math.floor(hrs / 24)}d ago`;
 };
 
+/* Roving-tabindex navigation for the Menu / Inventory action tables.
+   These stay native <table>s (tabular data with row actions, not an
+   editable grid), so table semantics are kept and exactly one action
+   button per table is in the Tab order; the rest are tabindex="-1"
+   and reached with arrow keys, like the Order item grid.
+   Pure: `enabled` is a rows x cols boolean matrix, one entry per row
+   action button (false = disabled, e.g. Add on an 86'd item).
+   tableNavTarget returns [row, col], or null when a directional key
+   has nowhere to go. Left/Right walk action-to-action, wrapping to
+   the next/previous row and skipping disabled actions; Up/Down keep
+   the action column, landing on the nearest enabled action when that
+   column is disabled in the target row (ties prefer the right-hand
+   action); Home/End go to the row's first/last enabled action
+   (Ctrl+Home/End: the table's); PageUp/PageDown jump pageSize rows.
+   Home/End/Page keys clamp to the table, so they may return the
+   current cell; arrow keys return null at the table edge. */
+const TABLE_NAV_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+  "Home", "End", "PageUp", "PageDown"];
+function nearestEnabledCol(cells, col) {
+  if (!Array.isArray(cells)) return null;
+  let best = null;
+  cells.forEach((on, c) => {
+    if (!on) return;
+    if (best === null || Math.abs(c - col) < Math.abs(best - col)
+      || (Math.abs(c - col) === Math.abs(best - col) && c > best)) best = c;
+  });
+  return best;
+}
+function edgeEnabledCell(enabled, fromEnd) {
+  const rows = fromEnd ? [...enabled.keys()].reverse() : [...enabled.keys()];
+  for (const r of rows) {
+    const cells = Array.isArray(enabled[r]) ? enabled[r] : [];
+    const cols = fromEnd ? [...cells.keys()].reverse() : [...cells.keys()];
+    for (const c of cols) if (cells[c]) return [r, c];
+  }
+  return null;
+}
+function tableNavTarget(enabled, row, col, key, { pageSize = 10, ctrlKey = false } = {}) {
+  if (!Array.isArray(enabled) || !enabled.length || !TABLE_NAV_KEYS.includes(key)) return null;
+  if (!Number.isInteger(row) || !Number.isInteger(col)
+    || row < 0 || row >= enabled.length || col < 0) return null;
+  const rowCells = (r) => (Array.isArray(enabled[r]) ? enabled[r] : []);
+  if (key === "ArrowRight" || key === "ArrowLeft") {
+    const dir = key === "ArrowRight" ? 1 : -1;
+    for (let r = row; r >= 0 && r < enabled.length; r += dir) {
+      const cells = rowCells(r);
+      const start = r === row ? col + dir : (dir > 0 ? 0 : cells.length - 1);
+      for (let c = start; c >= 0 && c < cells.length; c += dir) {
+        if (cells[c]) return [r, c];
+      }
+    }
+    return null;
+  }
+  if (key === "ArrowDown" || key === "ArrowUp") {
+    const r = row + (key === "ArrowDown" ? 1 : -1);
+    if (r < 0 || r >= enabled.length) return null;
+    const c = nearestEnabledCol(rowCells(r), col);
+    return c === null ? null : [r, c];
+  }
+  if (key === "Home" || key === "End") {
+    if (ctrlKey) return edgeEnabledCell(enabled, key === "End");
+    const cells = rowCells(row);
+    const c = key === "Home" ? cells.indexOf(true) : cells.lastIndexOf(true);
+    return c === -1 ? null : [row, c];
+  }
+  // PageUp / PageDown: jump pageSize rows, clamped to the table.
+  const jump = Math.max(1, Math.trunc(pageSize) || 10);
+  const r = Math.min(enabled.length - 1,
+    Math.max(0, row + (key === "PageDown" ? jump : -jump)));
+  const c = nearestEnabledCol(rowCells(r), col);
+  return c === null ? null : [r, c];
+}
+/* Which action button holds a table's single Tab stop after a render:
+   the remembered stop if its row is still shown (falling back to that
+   row's first enabled action when the remembered one became disabled,
+   e.g. Add after an 86), otherwise the first enabled action in the
+   table. Null when the table has no enabled action (empty filter). */
+function resolveRovingStop(items, actions, isEnabled, preferred) {
+  if (!Array.isArray(items) || !Array.isArray(actions)) return null;
+  const firstEnabled = (item) => actions.find((a) => isEnabled(item, a)) || null;
+  if (preferred) {
+    const item = items.find((i) => String(i.id) === String(preferred.id));
+    if (item) {
+      const action = actions.includes(preferred.action) && isEnabled(item, preferred.action)
+        ? preferred.action : firstEnabled(item);
+      if (action) return { id: String(item.id), action };
+    }
+  }
+  for (const item of items) {
+    const action = firstEnabled(item);
+    if (action) return { id: String(item.id), action };
+  }
+  return null;
+}
+
 /* ---------- 3. Storage + migration ---------- */
 // Safe adapter: no-ops outside the browser so pure logic can be
 // required and tested in Node. write() reports success/failure so a
@@ -829,6 +924,21 @@ function rankList(entries, formatMeta) {
       <span class="rank-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
       <span class="rank-meta">${formatMeta(value)}</span></li>`).join("")}</ol>`;
 }
+/* Remembered Tab stop per roving table (in memory only, never
+   persisted): { id, action } of the last focused row action, so a
+   re-render or a return visit lands Tab where the user left off
+   instead of resetting to the first row. */
+const MENU_ROW_ACTIONS = ["menu-add", "menu-edit", "menu-toggle", "menu-delete"];
+const INVENTORY_ROW_ACTIONS = ["stock-dec", "stock-inc", "stock-restock"];
+const rovingStops = { menu: null, inventory: null };
+function setRovingStop(btn) {
+  const key = btn.dataset.roving;
+  if (!key || !(key in rovingStops)) return;
+  rovingStops[key] = { id: btn.dataset.id, action: btn.dataset.action };
+  btn.closest("table")?.querySelectorAll(`[data-roving="${key}"]`)
+    .forEach((b) => { b.tabIndex = b === btn ? 0 : -1; });
+}
+
 /* Focus preservation across innerHTML re-renders: capture a descriptor
    of the focused control before a renderer replaces DOM, then restore
    focus to the recreated equivalent. Without this, every action that
@@ -840,7 +950,14 @@ function captureFocus() {
   const actionEl = el.closest?.("[data-action]");
   if (actionEl) {
     const d = actionEl.dataset;
-    return { action: d.action, id: d.id, cat: d.cat, station: d.station, scope: d.scope, index: d.index, view: d.view };
+    const desc = { action: d.action, id: d.id, cat: d.cat, station: d.station, scope: d.scope, index: d.index, view: d.view };
+    const rovingEl = el.closest?.("[data-roving]");
+    if (rovingEl) {
+      desc.roving = rovingEl.dataset.roving;
+      const tr = rovingEl.closest("tr");
+      desc.row = tr ? [...tr.parentElement.rows].indexOf(tr) : undefined;
+    }
+    return desc;
   }
   return el.id ? { elementId: el.id } : null;
 }
@@ -849,7 +966,7 @@ function findFocusTarget(desc) {
   if (desc.elementId) return document.getElementById(desc.elementId);
   const candidates = [...document.querySelectorAll(`[data-action="${desc.action}"]`)];
   const matches = (el, keys) => keys.every((k) => desc[k] === undefined || el.dataset[k] === desc[k]);
-  const visible = (el) => el && !el.closest("[hidden]");
+  const visible = (el) => el && !el.disabled && !el.closest("[hidden]");
   return candidates.find((el) => matches(el, ["id", "cat", "station", "scope", "index", "view"]) && visible(el))
     // Same record, different action (e.g. ticket-advance becomes ticket-recall)
     || (desc.id !== undefined
@@ -859,7 +976,23 @@ function findFocusTarget(desc) {
     // destructive row actions (focus must not land on another Delete).
     || (["order-cat", "kitchen-station", "report-scope", "switch-check"].includes(desc.action)
       ? candidates.find(visible) : null)
+    || (desc.roving ? rovingFocusFallback(desc) : null)
     || (desc.action?.startsWith("line-") ? $("check-lines") : null);
+}
+/* The focused row action is gone (its item was deleted, or its action
+   became disabled): land on the same row position in the same table
+   instead of dropping focus to <body> — but never on another row's
+   Delete, where a stray Enter would delete a second item. */
+function rovingFocusFallback(desc) {
+  const buttons = [...document.querySelectorAll(`[data-roving="${desc.roving}"]`)]
+    .filter((el) => !el.disabled && !el.closest("[hidden]"));
+  if (!buttons.length) return desc.roving === "menu" ? $("search") : null;
+  const rows = [...new Set(buttons.map((b) => b.closest("tr")))];
+  const rowEl = rows[Math.min(rows.length - 1, Math.max(0, desc.row ?? 0))];
+  const inRow = buttons.filter((b) => b.closest("tr") === rowEl);
+  return inRow.find((b) => b.dataset.action === desc.action && desc.action !== "menu-delete")
+    || inRow.find((b) => b.dataset.action !== "menu-delete")
+    || inRow[0];
 }
 function restoreFocus(desc) {
   if (!desc) return;
@@ -1132,6 +1265,10 @@ function renderMenu() {
   const visible = state.items.filter((item) =>
     (!state.menuCat || item.category === state.menuCat)
     && (!q || `${item.name} ${item.category} ${item.sku}`.toLowerCase().includes(q)));
+  const stop = resolveRovingStop(visible, MENU_ROW_ACTIONS,
+    (item, action) => action !== "menu-add" || item.available, rovingStops.menu);
+  const tab = (item, action) =>
+    stop && String(item.id) === stop.id && action === stop.action ? 0 : -1;
   $("items-body").innerHTML = visible.map((item) => `
     <tr>
       <td><span class="item-name">${item.favorite ? "★ " : ""}${escapeHtml(item.name)}</span>
@@ -1142,13 +1279,14 @@ function renderMenu() {
       <td class="num col-stock ${item.stock === 0 ? "stock-out" : item.stock <= state.settings.lowStock ? "stock-low" : ""}">${item.stock}</td>
       <td><span class="badge ${item.available ? "on" : "off"}">${item.available ? "Available" : "86'd"}</span></td>
       <td><div class="row-actions">
-        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-add" data-id="${item.id}" ${item.available ? "" : "disabled"}>Add</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-edit" data-id="${item.id}">Edit</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-toggle" data-id="${item.id}">${item.available ? "86" : "Restore"}</button>
-        <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="menu-delete" data-id="${item.id}">Delete</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-add" data-id="${item.id}" data-roving="menu" tabindex="${tab(item, "menu-add")}" aria-label="Add ${escapeHtml(item.name)} to check" ${item.available ? "" : "disabled"}>Add</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-edit" data-id="${item.id}" data-roving="menu" tabindex="${tab(item, "menu-edit")}" aria-label="Edit ${escapeHtml(item.name)}">Edit</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="menu-toggle" data-id="${item.id}" data-roving="menu" tabindex="${tab(item, "menu-toggle")}" aria-label="${item.available ? "86" : "Restore"} ${escapeHtml(item.name)}">${item.available ? "86" : "Restore"}</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="menu-delete" data-id="${item.id}" data-roving="menu" tabindex="${tab(item, "menu-delete")}" aria-label="Delete ${escapeHtml(item.name)}">Delete</button>
       </div></td>
     </tr>`).join("");
   $("menu-empty").hidden = visible.length > 0;
+  $("menu-table-hint").hidden = visible.length === 0;
   $("count").textContent = `· ${visible.length} of ${state.items.length}`;
   const avg = state.items.length ? state.items.reduce((s, i) => s + i.price, 0) / state.items.length : 0;
   $("summary").textContent =
@@ -1354,8 +1492,13 @@ function renderAdmin() {
 
   const sorted = [...state.items].sort((a, b) =>
     a.stock - b.stock || a.name.localeCompare(b.name));
+  $("inventory-table-hint").hidden = sorted.length === 0;
+  const stop = resolveRovingStop(sorted, INVENTORY_ROW_ACTIONS,
+    () => true, rovingStops.inventory);
+  const tab = (item, action) =>
+    stop && String(item.id) === stop.id && action === stop.action ? 0 : -1;
   $("inventory-wrap").innerHTML = `
-    <table class="data-table"><thead><tr>
+    <table class="data-table" aria-label="Inventory" aria-describedby="inventory-table-hint"><thead><tr>
       <th scope="col">Item</th><th scope="col" class="col-secondary">Category</th><th scope="col" class="col-secondary">Station</th>
       <th scope="col" class="num">Stock</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Adjust</span></th>
     </tr></thead><tbody>
@@ -1370,9 +1513,9 @@ function renderAdmin() {
         : `<span class="badge on">OK</span>`}</td>
       <td><div class="row-actions">
         <span class="qty-stepper">
-          <button type="button" data-action="stock-dec" data-id="${item.id}" aria-label="Decrease stock of ${escapeHtml(item.name)}">−</button>
-          <button type="button" data-action="stock-inc" data-id="${item.id}" aria-label="Increase stock of ${escapeHtml(item.name)}">+</button>
-          <button type="button" data-action="stock-restock" data-id="${item.id}"
+          <button type="button" data-action="stock-dec" data-id="${item.id}" data-roving="inventory" tabindex="${tab(item, "stock-dec")}" aria-label="Decrease stock of ${escapeHtml(item.name)}">−</button>
+          <button type="button" data-action="stock-inc" data-id="${item.id}" data-roving="inventory" tabindex="${tab(item, "stock-inc")}" aria-label="Increase stock of ${escapeHtml(item.name)}">+</button>
+          <button type="button" data-action="stock-restock" data-id="${item.id}" data-roving="inventory" tabindex="${tab(item, "stock-restock")}" aria-label="Restock ${escapeHtml(item.name)}"
             style="width:auto;padding:0 9px;font-size:12.5px">Restock</button>
         </span>
       </div></td></tr>`).join("")}
@@ -2282,10 +2425,18 @@ function bindEvents() {
     const handler = ACTIONS[el.dataset.action];
     if (handler) handler(el, event);
   });
+  // Clicking (or Tabbing to) a Menu/Inventory row action makes it
+  // that table's single Tab stop, so leaving and returning resumes
+  // there; arrow-key moves and focus restores land via focusin too.
+  document.addEventListener("focusin", (event) => {
+    const btn = event.target.closest?.("[data-roving]");
+    if (btn && !btn.disabled) setRovingStop(btn);
+  });
   // Keyboard support beyond native button activation (Enter/Space on
-  // item cards and tabs are native): roving-tabindex arrow navigation
-  // in the item grid, F toggles favorite on the focused card, and
-  // arrow/Home/End navigation between check tabs.
+  // item cards, tabs and row actions are native): roving-tabindex
+  // arrow navigation in the item grid and the Menu/Inventory tables,
+  // F toggles favorite on the focused card, and arrow/Home/End
+  // navigation between check tabs.
   document.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target.id === "pin") { ACTIONS.login(); return; }
 
@@ -2300,6 +2451,26 @@ function bindEvents() {
       if (next && next !== tab) {
         ACTIONS["switch-check"](next, event); // automatic activation
         document.querySelector(`#check-tabs [data-id="${next.dataset.id}"]`)?.focus();
+      }
+      return;
+    }
+
+    const rovingBtn = event.target.closest?.("[data-roving]");
+    if (rovingBtn && event.target === rovingBtn && TABLE_NAV_KEYS.includes(event.key)
+      && !event.altKey && !event.metaKey
+      && (!event.ctrlKey || event.key === "Home" || event.key === "End")) {
+      event.preventDefault();
+      const rows = [...rovingBtn.closest("table").tBodies[0].rows]
+        .map((tr) => [...tr.querySelectorAll("[data-roving]")]);
+      const row = rows.findIndex((r) => r.includes(rovingBtn));
+      if (row === -1) return;
+      const target = tableNavTarget(
+        rows.map((r) => r.map((b) => !b.disabled)),
+        row, rows[row].indexOf(rovingBtn), event.key, { ctrlKey: event.ctrlKey });
+      if (target) {
+        const next = rows[target[0]][target[1]];
+        setRovingStop(next);
+        next.focus();
       }
       return;
     }
@@ -2432,7 +2603,7 @@ if (typeof module !== "undefined" && module.exports) {
     store, isRecord, asArray, normalizeSettings,
     normalizeItem, normalizeSale, normalizeAudit, normalizeCheck, normalizeTicket,
     isHappyHour, priceFor, parseModifiers, computeTotals, summarize, reportingMetrics,
-    parseCSV, toCSV, buildDemoSales,
+    parseCSV, toCSV, buildDemoSales, TABLE_NAV_KEYS, tableNavTarget, resolveRovingStop,
     buildBackup, parseBackup, mergeBackupData, normalizeBackupData, BACKUP_SCHEMA_VERSION,
   };
 }

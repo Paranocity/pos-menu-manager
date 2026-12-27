@@ -386,6 +386,8 @@ label.check { flex-direction: row; align-items: center; gap: 9px; font-weight: 6
 .data-table td { padding: 6px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover { background: var(--blue-50); }
+/* Keyboard row tracking in the roving-tabindex Menu/Inventory tables */
+.data-table tbody tr:focus-within { background: var(--blue-50); }
 .data-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .data-table th.num { text-align: right; }
 .item-name { font-weight: 700; }

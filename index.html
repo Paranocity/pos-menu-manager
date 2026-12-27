@@ -288,8 +288,12 @@
               </select>
             </div>
             <p class="summary-line" id="summary" aria-live="polite"></p>
-            <div class="table-wrap" tabindex="0" aria-label="Menu items table">
-              <table class="data-table">
+            <p class="hint keyboard-hint" id="menu-table-hint">Keyboard: Tab reaches
+              this table once — arrow keys move between row actions, Home/End jump
+              to the start/end of a row (Ctrl+Home/End: the table), Page Up/Down
+              move 10 rows.</p>
+            <div class="table-wrap">
+              <table class="data-table" aria-label="Menu items" aria-describedby="menu-table-hint">
                 <thead><tr>
                   <th scope="col">Item</th><th scope="col" class="col-secondary">Category</th><th scope="col" class="num">Price</th>
                   <th scope="col" class="col-secondary">SKU</th><th scope="col" class="num col-stock">Stock</th><th scope="col">Status</th>
@@ -444,7 +448,11 @@
             <button type="button" class="btn btn-ghost btn-sm" data-action="export-reorder">Export reorder list</button>
           </div>
           <div id="reorder-summary"></div>
-          <div class="table-wrap" id="inventory-wrap" tabindex="0" aria-label="Inventory table"></div>
+          <p class="hint keyboard-hint" id="inventory-table-hint">Keyboard: Tab reaches
+            this table once — arrow keys move between row actions, Home/End jump
+            to the start/end of a row (Ctrl+Home/End: the table), Page Up/Down
+            move 10 rows.</p>
+          <div class="table-wrap" id="inventory-wrap"></div>
         </article>
 
         <article class="card">

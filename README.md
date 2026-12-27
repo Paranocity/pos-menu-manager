@@ -178,7 +178,9 @@ and pull request with Node 20.
 - Accessible labels, visible focus states, skip links, 44px touch
   targets, and a keyboard-operable order flow: arrow keys move through
   the item grid (Enter adds, `F` toggles favorite), check tabs support
-  arrow/Home/End keys, modals trap focus and restore it on close, and
+  arrow/Home/End keys, the Menu and Inventory tables are a single Tab
+  stop each with roving-tabindex row actions (arrows, Home/End,
+  Page Up/Down), modals trap focus and restore it on close, and
   focus is preserved across re-renders. Responsive from 320px phones to
   desktop; `prefers-reduced-motion` and forced-colors are respected
 
