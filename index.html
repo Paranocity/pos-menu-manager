@@ -87,9 +87,10 @@
         <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
         <p><strong>Changes could not be saved.</strong> Browser storage is full or
           blocked, so recent changes are kept only in memory for this session and
-          will be lost on reload. Export a CSV backup now, then free up storage
+          will be lost on reload. Export a backup now, then free up storage
           or leave private browsing.</p>
         <div class="btn-row">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="export-backup">Export backup JSON</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-menu">Export menu CSV</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-sales">Export sales CSV</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="dismiss-storage-warning">Dismiss</button>
@@ -405,12 +406,22 @@
               </label>
               <p class="hint">Columns: Name, Category, Price, SKU, Available, Modifiers, Station, Stock, Favorite.
                 Rows whose SKU already exists are skipped. Quoted fields with commas are supported.</p>
+              <label class="file-label">Import backup JSON
+                <input id="import-backup" type="file" accept=".json,application/json">
+              </label>
               <div class="btn-row">
                 <button type="button" class="btn btn-ghost btn-sm" data-action="export-menu">Export menu CSV</button>
                 <button type="button" class="btn btn-ghost btn-sm" data-action="export-sales">Export sales CSV</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="export-backup">Export backup JSON</button>
                 <button type="button" class="btn btn-ghost btn-sm" data-action="reset-menu">Reset sample menu</button>
                 <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="clear-sales">Clear sales history</button>
               </div>
+              <p class="hint">A backup is one JSON file holding the whole install — menu,
+                sales, open checks, kitchen tickets, settings, Z-reports and the audit log —
+                for moving to another browser or device. Importing (Manager only) shows a
+                preview, offers merge or replace, and downloads a safety backup of the
+                current data before changing anything. Demo PINs are never stored, so they
+                are never in a backup.</p>
               <p class="hint">Staff log in with a PIN in the top bar (demo PINs are documented
                 in the project README, not in the app). Guests can browse and build a check;
                 sending to kitchen and payment need Server or Manager;

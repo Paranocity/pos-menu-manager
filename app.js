@@ -9,10 +9,13 @@
      4. State
      5. Pricing & analytics (pure, unit-testable in Node)
      6. CSV parse/serialize (pure)
-     7. Rendering (one renderer per view, no wrapper chains)
-     8. Actions (single delegated click handler, no inline onclick)
-     9. Modal / toast helpers
-    10. Event wiring & init
+     7. Backup / restore envelope (pure)
+     8. Rendering (one renderer per view, no wrapper chains)
+     9. Toasts, storage warning & modal
+    10. Order actions
+    11. Menu, kitchen, admin & data actions
+    12. Actions (single delegated click handler, no inline onclick)
+    13. Event wiring & init
 
    Persisted keys
      pos-menu-items-v4  legacy — menu items (extended in place)
@@ -170,7 +173,7 @@ const timeAgo = (iso) => {
 // required and tested in Node. write() reports success/failure so a
 // full/blocked localStorage never silently loses data: on failure in
 // the browser it surfaces the persistent storage warning banner
-// (showStorageWarning, section 8) prompting a CSV export.
+// (showStorageWarning, section 9) prompting a CSV export.
 const store = {
   read(key, fallback) {
     try {
@@ -661,7 +664,149 @@ const toCSV = (rows) => rows
   .map((row) => row.map((cell) => `"${String(cell ?? "").replaceAll('"', '""')}"`).join(","))
   .join("\r\n");
 
-/* ---------- 7. Rendering ---------- */
+/* ---------- 7. Backup / restore (pure) ---------- */
+/* A backup is one JSON envelope holding every user-owned collection
+   exactly as persisted (the section 3 keys), so the whole install can
+   move to another browser or device — there is no server or sync.
+   Demo PINs are constants in code and are never stored, so they are
+   never in a backup. There are no regenerable caches to exclude:
+   every key below is user data. */
+const BACKUP_APP = "pos-menu-manager";
+const BACKUP_SCHEMA_VERSION = 1;
+const BACKUP_KEYS = ["items", "sales", "audit", "checks", "kitchen",
+  "settings", "zreports", "demoSeeded"];
+const cloneJSON = (value) => JSON.parse(JSON.stringify(value ?? null));
+
+// Envelope from a data object keyed like BACKUP_KEYS. Unknown keys are
+// dropped and values deep-cloned, so later edits can't mutate a backup
+// that is about to be downloaded (or vice versa).
+function buildBackup(data, exportedAt = new Date().toISOString()) {
+  const src = isRecord(data) ? data : {};
+  const out = {};
+  BACKUP_KEYS.forEach((key) => { out[key] = cloneJSON(src[key] ?? null); });
+  return { app: BACKUP_APP, schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt, data: out };
+}
+
+// Run every collection through the same normalizers used at load, so a
+// hand-edited or legacy-shaped backup is repaired exactly like
+// corrupted localStorage instead of blanking the app. Sales/tickets
+// that lack an id get one (merge dedupe keys on it); records the app
+// itself stored always have ids, so they pass through unchanged.
+function normalizeBackupData(rawData) {
+  const src = isRecord(rawData) ? rawData : {};
+  const withId = (record) => (record.id === null || record.id === undefined
+    ? { ...record, id: uid() } : record);
+  return {
+    items: asArray(src.items).map(normalizeItem),
+    sales: asArray(src.sales).map((sale) => withId(normalizeSale(sale))),
+    audit: asArray(src.audit).map(normalizeAudit).slice(0, 100),
+    checks: asArray(src.checks).map(normalizeCheck).filter(Boolean),
+    kitchen: asArray(src.kitchen).map(normalizeTicket).filter(Boolean).map(withId),
+    settings: normalizeSettings(src.settings),
+    zreports: asArray(src.zreports).filter(isRecord),
+    demoSeeded: src.demoSeeded ?? null,
+  };
+}
+
+// Validate an envelope (object or JSON text). On success returns the
+// normalized data plus a preview for the confirm dialog; on failure
+// returns every problem found and no data, so callers change nothing.
+function parseBackup(input) {
+  let envelope = input;
+  if (typeof input === "string") {
+    try { envelope = JSON.parse(input); }
+    catch {
+      return { ok: false, errors: ["That file is not valid JSON."], preview: null, data: null };
+    }
+  }
+  const errors = [];
+  if (!isRecord(envelope)) {
+    errors.push("Backup must be a JSON object.");
+  } else {
+    if (envelope.app !== BACKUP_APP) {
+      errors.push(`Not a POS Menu Manager backup (app is ${JSON.stringify(envelope.app ?? null)}).`);
+    }
+    if (!Number.isInteger(envelope.schemaVersion) || envelope.schemaVersion < 1) {
+      errors.push("Backup has no valid schemaVersion.");
+    } else if (envelope.schemaVersion > BACKUP_SCHEMA_VERSION) {
+      errors.push(`Backup schema version ${envelope.schemaVersion} is newer than this app supports (${BACKUP_SCHEMA_VERSION}). Update the app first.`);
+    }
+    if (!isRecord(envelope.data)) errors.push("Backup is missing its data object.");
+  }
+  if (errors.length) return { ok: false, errors, preview: null, data: null };
+  const data = normalizeBackupData(cloneJSON(envelope.data));
+  const saleTimes = data.sales
+    .map((sale) => new Date(sale.at).getTime()).filter(Number.isFinite);
+  return {
+    ok: true,
+    errors: [],
+    data,
+    preview: {
+      exportedAt: typeof envelope.exportedAt === "string" ? envelope.exportedAt : null,
+      items: data.items.length,
+      sales: data.sales.length,
+      checks: data.checks.length,
+      kitchen: data.kitchen.length,
+      audit: data.audit.length,
+      zreports: data.zreports.length,
+      salesFrom: saleTimes.length
+        ? new Date(saleTimes.reduce((a, b) => Math.min(a, b))).toISOString() : null,
+      salesTo: saleTimes.length
+        ? new Date(saleTimes.reduce((a, b) => Math.max(a, b))).toISOString() : null,
+    },
+  };
+}
+
+/* Merge = keep everything current, add only what the backup has that
+   this device doesn't. Existing records win every conflict: items
+   dedupe by SKU (then id), sales / open checks / kitchen tickets by
+   id, Z-reports by timestamp + totals, audit entries by content.
+   Settings and the demo-seeded flag stay as they are on this device —
+   use Replace to take the backup's. Pure: inputs are not mutated. */
+function mergeBackupData(current, incoming) {
+  const cur = normalizeBackupData(cloneJSON(current));
+  const inc = normalizeBackupData(cloneJSON(incoming));
+
+  const items = [...cur.items];
+  const seenSkus = new Set(items.map((i) => i.sku).filter(Boolean));
+  const seenItemIds = new Set(items.map((i) => String(i.id)));
+  inc.items.forEach((item) => {
+    if ((item.sku && seenSkus.has(item.sku)) || seenItemIds.has(String(item.id))) return;
+    items.push(item);
+    if (item.sku) seenSkus.add(item.sku);
+    seenItemIds.add(String(item.id));
+  });
+
+  const mergeByKey = (curList, incList, keyOf) => {
+    const seen = new Set(curList.map(keyOf));
+    const merged = [...curList];
+    incList.forEach((record) => {
+      const key = keyOf(record);
+      if (!seen.has(key)) { seen.add(key); merged.push(record); }
+    });
+    return merged;
+  };
+  const byId = (record) => String(record.id);
+
+  const audit = mergeByKey(cur.audit, inc.audit,
+    (e) => `${e.at ?? ""}|${e.role ?? ""}|${e.msg ?? ""}`)
+    .sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? "")))
+    .slice(0, 100);
+
+  return {
+    items,
+    sales: mergeByKey(cur.sales, inc.sales, byId),
+    audit,
+    checks: mergeByKey(cur.checks, inc.checks, byId),
+    kitchen: mergeByKey(cur.kitchen, inc.kitchen, byId),
+    settings: cur.settings,
+    zreports: mergeByKey(cur.zreports, inc.zreports,
+      (z) => `${z.at ?? ""}|${z.checks ?? ""}|${z.revenue ?? ""}`),
+    demoSeeded: cur.demoSeeded ?? inc.demoSeeded,
+  };
+}
+
+/* ---------- 8. Rendering ---------- */
 const $ = (id) => document.getElementById(id);
 const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`;
 const emptyState = (title, body, iconName = "i-receipt") =>
@@ -1265,7 +1410,7 @@ function setView(view, focusHeading = false) {
   if (focusHeading) $("view-title").focus({ preventScroll: true });
 }
 
-/* ---------- 8. Toasts, storage warning & modal ---------- */
+/* ---------- 9. Toasts, storage warning & modal ---------- */
 // Persistent (not a toast): shown on every failed store.write until
 // dismissed, and reappears on the next failure after a dismissal.
 function showStorageWarning() {
@@ -1336,7 +1481,7 @@ function requireManager(actionLabel) {
   return false;
 }
 
-/* ---------- 9. Order actions ---------- */
+/* ---------- 10. Order actions ---------- */
 function addLineToCheck(line) {
   const check = activeCheck();
   const signature = [line.itemId || line.name, line.mods.join("|"), line.note, line.unitPrice].join("::");
@@ -1559,7 +1704,7 @@ function closeCheck(method, tendered) {
   }
 }
 
-/* ---------- 10. Menu, kitchen, admin & data actions ---------- */
+/* ---------- 11. Menu, kitchen, admin & data actions ---------- */
 function resetItemForm() {
   $("item-form").reset();
   $("item-id").value = "";
@@ -1713,6 +1858,104 @@ async function importMenu(file) {
     added ? "success" : "error");
 }
 
+/* ----- Backup / restore (Admin > Data) -----
+   Export matches the CSV exports (no role gate); import is
+   Manager-gated like menu CSV import, since it can replace all data. */
+function currentBackupData() {
+  return {
+    items: state.items, sales: state.sales, audit: state.audit,
+    checks: state.checks, kitchen: state.kitchen, settings: state.settings,
+    zreports: state.zreports, demoSeeded: store.read(KEYS.demoSeeded, null),
+  };
+}
+function backupFilename(prefix) {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${prefix}-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
+}
+function downloadJSON(filename, value) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(
+    new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+function exportBackup({ preImport = false } = {}) {
+  downloadJSON(
+    backupFilename(preImport ? "pos-menu-manager-pre-import-backup" : "pos-menu-manager-backup"),
+    buildBackup(currentBackupData()));
+  if (!preImport) {
+    toast(`Backup downloaded (${state.items.length} items, ${state.sales.length} closed checks).`, "success");
+  }
+}
+function applyBackup(data, mode) {
+  const next = mode === "merge" ? mergeBackupData(currentBackupData(), data) : data;
+  state.items = next.items;
+  state.sales = next.sales;
+  state.audit = next.audit;
+  state.checks = next.checks.length ? next.checks : [newCheck(1)];
+  state.kitchen = next.kitchen;
+  state.settings = next.settings;
+  state.zreports = next.zreports;
+  const active = state.checks.find((c) => String(c.id) === String(state.activeCheckId));
+  state.activeCheckId = (active || state.checks[0]).id;
+  store.write(KEYS.demoSeeded, next.demoSeeded ?? null);
+  persist.items(); persist.sales(); persist.audit(); persist.checks();
+  persist.kitchen(); persist.settings(); persist.zreports();
+  audit(`Imported backup (${mode}): ${next.items.length} items, `
+    + `${next.sales.length} closed checks, ${next.checks.length} open checks`);
+}
+async function importBackup(file) {
+  if (!requireManager("import a backup")) return;
+  const parsed = parseBackup(await file.text());
+  if (!parsed.ok) {
+    openModal("Backup not imported", `
+      <p>Nothing was changed. This file can't be restored:</p>
+      <ul>${parsed.errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>`,
+    [{ label: "OK", className: "btn-primary", onClick: closeModal }]);
+    return;
+  }
+  const p = parsed.preview;
+  const fmtDate = (iso) => (iso
+    ? new Date(iso).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })
+    : "—");
+  const range = p.salesFrom ? `${fmtDate(p.salesFrom)} – ${fmtDate(p.salesTo)}` : "no closed checks";
+  openModal("Import backup?", `
+    <p class="muted">Exported ${escapeHtml(p.exportedAt ? new Date(p.exportedAt).toLocaleString() : "unknown date")} ·
+      ${p.items} menu items · ${p.sales} closed checks (${escapeHtml(range)}) ·
+      ${p.checks} open checks · ${p.kitchen} kitchen tickets · ${p.zreports} Z-reports.</p>
+    <p>Currently on this device: ${state.items.length} items ·
+      ${state.sales.length} closed checks · ${state.checks.length} open checks.</p>
+    <label class="mod-option">
+      <input type="radio" name="backup-mode" value="merge" checked>
+      <span><strong>Merge</strong> — keep current data, add what is missing
+        (items by SKU, checks by ID). Settings stay as they are here.</span>
+    </label>
+    <label class="mod-option">
+      <input type="radio" name="backup-mode" value="replace">
+      <span><strong>Replace</strong> — wipe this device's data and restore
+        the backup exactly, settings included.</span>
+    </label>
+    <p class="hint">Either way, a backup of the current data downloads first,
+      before anything changes, so you can undo.</p>
+  `, [
+    { label: "Cancel", onClick: closeModal },
+    {
+      label: "Import backup", className: "btn-primary",
+      onClick: () => {
+        const mode = document.querySelector('input[name="backup-mode"]:checked')?.value || "merge";
+        exportBackup({ preImport: true }); // safety copy BEFORE touching anything
+        closeModal();
+        applyBackup(parsed.data, mode);
+        render();
+        toast(`Backup imported (${mode}): ${state.items.length} items, `
+          + `${state.sales.length} closed checks now on this device.`, "success");
+      },
+    },
+  ]);
+}
+
 function zReportText() {
   const { start, sales } = zPeriodSales();
   const sum = summarize(sales);
@@ -1740,7 +1983,7 @@ function zReportText() {
   ].join("\n");
 }
 
-/* ---------- 11. Central action dispatch ---------- */
+/* ---------- 12. Central action dispatch ---------- */
 const ACTIONS = {
   "nav": (el) => setView(el.dataset.view, true),
   "modal-close": () => closeModal(),
@@ -1921,6 +2164,7 @@ const ACTIONS = {
   "export-menu": () => exportMenu(),
   "export-sales": () => exportSales(),
   "export-reorder": () => exportReorder(),
+  "export-backup": () => exportBackup(),
   "reset-menu": async () => {
     if (!requireManager("reset the menu")) return;
     if (!await confirmDialog("Reset sample menu?",
@@ -2021,7 +2265,7 @@ function adjustStock(id, delta) {
   persist.items(); render();
 }
 
-/* ---------- 12. Event wiring & init ---------- */
+/* ---------- 13. Event wiring & init ---------- */
 function bindEvents() {
   document.addEventListener("click", (event) => {
     const el = event.target.closest("[data-action]");
@@ -2090,6 +2334,11 @@ function bindEvents() {
   $("import").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (file) importMenu(file);
+    e.target.value = "";
+  });
+  $("import-backup").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) importBackup(file);
     e.target.value = "";
   });
 
@@ -2171,5 +2420,6 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeItem, normalizeSale, normalizeAudit, normalizeCheck, normalizeTicket,
     isHappyHour, priceFor, parseModifiers, computeTotals, summarize, reportingMetrics,
     parseCSV, toCSV, buildDemoSales,
+    buildBackup, parseBackup, mergeBackupData, normalizeBackupData, BACKUP_SCHEMA_VERSION,
   };
 }

@@ -62,8 +62,8 @@ README — the app UI itself never prints them.
   period.
 - **Admin** — settings (tax rate, happy-hour window and discount,
   low-stock threshold), inventory with restock controls and a reorder
-  list export, menu CSV import/export, sales CSV export, and the audit
-  log.
+  list export, menu CSV import/export, sales CSV export, full JSON
+  backup export/import, and the audit log.
 
 ## Pricing rules
 
@@ -84,6 +84,24 @@ app are migrated in place (same storage keys, richer records); open
 checks, kitchen tickets, settings and Z-reports persist across reloads.
 CSV import understands quoted fields (commas inside modifiers work),
 maps columns by header name, and skips duplicate SKUs.
+
+**Backup / restore:** Admin → Data → *Export backup JSON* downloads one
+file (`pos-menu-manager-backup-YYYY-MM-DD.json`) holding the whole
+install — menu, sales, audit log, open checks, kitchen tickets,
+settings, Z-reports and the demo-seeded flag — in a versioned envelope
+(`{app, schemaVersion, exportedAt, data}`). *Import backup JSON*
+(Manager only) validates the file (wrong app or a newer schema version
+is rejected with nothing changed), shows a preview with counts and the
+sales date range, and offers **merge** (keep current data, add what is
+missing — items dedupe by SKU, sales/checks/tickets by ID, settings
+stay local) or **replace** (restore exactly, settings included).
+Either way a safety backup of the current data
+(`pos-menu-manager-pre-import-backup-YYYY-MM-DD.json`) downloads before
+anything changes. Imported records run through the same normalizers as
+storage load, so legacy-shaped backups are repaired, not rejected.
+Demo PINs are constants in code and are never stored, so they are never
+in a backup. This file is also how data moves between devices: there
+is no server, account, or sync.
 
 Corrupted or hand-edited storage values (wrong types, non-arrays,
 non-object entries) fall back to defaults instead of blanking the app.
@@ -117,7 +135,7 @@ Deployed as a static site on GitHub Pages.
 ## Tests
 
 The pure logic (pricing, happy hour, outlets, CSV, legacy-record
-migration, analytics, corrupted-storage guards) is covered by
+migration, analytics, backup/restore, corrupted-storage guards) is covered by
 zero-dependency unit tests using Node's built-in test runner:
 
 ```bash

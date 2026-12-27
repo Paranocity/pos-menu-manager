@@ -15,6 +15,7 @@ const {
   normalizeItem, normalizeSale, normalizeAudit, normalizeCheck, normalizeTicket,
   isHappyHour, priceFor, parseModifiers, computeTotals, summarize, reportingMetrics,
   parseCSV, toCSV, buildDemoSales,
+  buildBackup, parseBackup, mergeBackupData, normalizeBackupData, BACKUP_SCHEMA_VERSION,
 } = app;
 
 /* ---------- Sample data & utilities ---------- */
@@ -575,4 +576,193 @@ test("app loads when persisted arrays contain non-object entries", () => {
     delete global.localStorage;
     delete require.cache[require.resolve("../app.js")];
   }
+});
+
+/* ---------- Backup / restore ---------- */
+
+// Already-normalized fixture: every record is in the exact shape the
+// app persists, so export -> import must reproduce it identically.
+const backupFixture = () => ({
+  items: [
+    { id: 1, name: "Cheeseburger", category: "Entrees", price: 14.99, sku: "ENT-001",
+      available: true, modifiers: "Add cheese +1.50", station: "Grill", stock: 20, favorite: true },
+    { id: "custom-1", name: "House Special", category: "Entrees", price: 22.5, sku: "ENT-099",
+      available: false, modifiers: "", station: "Grill", stock: 0, favorite: false },
+  ],
+  sales: [
+    { id: "sale-1", at: "2026-12-20T18:30:00.000Z", table: 4, server: "Alex", guests: 2,
+      outlet: "cafe", subtotal: 29.98, discount: 0, discountPct: 0, tax: 2.51, tip: 5.4,
+      tipPct: 18, total: 37.89, split: 1, voidTotal: 0, comped: false,
+      payment: { method: "Card", tendered: null, change: null },
+      lines: [{ name: "Cheeseburger", category: "Entrees", station: "Grill", qty: 2, unitPrice: 14.99, mods: [] }] },
+    { id: "sale-2", at: "2026-12-26T12:15:00.000Z", table: 7, server: "Sam", guests: 3,
+      outlet: "bar", subtotal: 10, discount: 0, discountPct: 0, tax: 0.84, tip: 2,
+      tipPct: 20, total: 12.84, split: 1, voidTotal: 0, comped: false,
+      payment: { method: "Cash", tendered: 20, change: 7.16 },
+      lines: [{ name: "Soda", category: "Drinks", station: "Bar", qty: 2, unitPrice: 5, mods: ["No ice"] }] },
+  ],
+  audit: [
+    { at: "2026-12-26T12:16:00.000Z", role: "Manager", msg: "Z-out: 2 checks" },
+    { at: "2026-12-26T12:00:00.000Z", role: "Server", msg: "Logged in as Server" },
+  ],
+  checks: [
+    { id: "check-1", table: 3, server: "Alex", guests: 2, outlet: "cafe",
+      lines: [{ id: "line-1", itemId: 1, name: "Cheeseburger", category: "Entrees",
+        station: "Grill", unitPrice: 14.99, qty: 1, mods: [], note: "", sentQty: 0 }],
+      tipPct: 18, discountPct: 0, split: 1, voidTotal: 0, comped: false,
+      createdAt: "2026-12-27T17:00:00.000Z" },
+  ],
+  kitchen: [
+    { id: "ticket-1", checkId: "check-1", table: 3, server: "Alex", outlet: "cafe",
+      status: "new", createdAt: "2026-12-27T17:01:00.000Z",
+      items: [{ name: "Cheeseburger", qty: 1, station: "Grill", mods: [], note: "" }] },
+  ],
+  settings: { taxRate: 7.5, happyStart: 15, happyEnd: 19, happyDiscount: 30,
+    lowStock: 5, lastZAt: "2026-12-26T23:00:00.000Z" },
+  zreports: [
+    { at: "2026-12-26T23:00:00.000Z", checks: 2, revenue: 50.73, tax: 3.35, tips: 7.4, discount: 0 },
+  ],
+  demoSeeded: { seededAt: "2026-12-20T09:00:00.000Z", checks: 120,
+    clearedAt: "2026-12-20T18:30:00.000Z", reason: "first-real-check" },
+});
+
+test("buildBackup wraps data in a versioned envelope with only user-owned keys", () => {
+  const envelope = buildBackup({ ...backupFixture(), pins: { manager: "secret" }, cache: [1] },
+    "2026-12-27T20:00:00.000Z");
+  assert.equal(envelope.app, "pos-menu-manager");
+  assert.equal(envelope.schemaVersion, BACKUP_SCHEMA_VERSION);
+  assert.equal(envelope.exportedAt, "2026-12-27T20:00:00.000Z");
+  assert.deepEqual(Object.keys(envelope.data).sort(),
+    ["audit", "checks", "demoSeeded", "items", "kitchen", "sales", "settings", "zreports"]);
+  // Demo PINs are code constants, never stored, never backed up.
+  assert.ok(!JSON.stringify(envelope).includes("9999"));
+  assert.ok(!JSON.stringify(envelope).includes("secret"));
+});
+
+test("backup round-trip: export -> wipe -> import (replace) is identical", () => {
+  const original = backupFixture();
+  const text = JSON.stringify(buildBackup(original, "2026-12-27T20:00:00.000Z"));
+  const parsed = parseBackup(text);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.errors, []);
+  assert.deepEqual(parsed.data, original);
+  assert.deepEqual(parsed.preview, {
+    exportedAt: "2026-12-27T20:00:00.000Z",
+    items: 2, sales: 2, checks: 1, kitchen: 1, audit: 2, zreports: 1,
+    salesFrom: "2026-12-20T18:30:00.000Z", salesTo: "2026-12-26T12:15:00.000Z",
+  });
+});
+
+test("parseBackup rejects wrong app, future version, and malformed files", () => {
+  const good = buildBackup(backupFixture());
+  const wrongApp = parseBackup({ ...good, app: "some-other-pos" });
+  assert.equal(wrongApp.ok, false);
+  assert.match(wrongApp.errors[0], /Not a POS Menu Manager backup/);
+  assert.equal(wrongApp.data, null);
+
+  const future = parseBackup({ ...good, schemaVersion: BACKUP_SCHEMA_VERSION + 1 });
+  assert.equal(future.ok, false);
+  assert.match(future.errors[0], /newer than this app supports/);
+  assert.equal(future.data, null);
+
+  for (const bad of ["not json {", "42", "null", {}, { app: "pos-menu-manager" },
+    { app: "pos-menu-manager", schemaVersion: 1 },
+    { app: "pos-menu-manager", schemaVersion: "1", data: {} }]) {
+    const parsed = parseBackup(bad);
+    assert.equal(parsed.ok, false, JSON.stringify(bad));
+    assert.ok(parsed.errors.length >= 1);
+    assert.equal(parsed.data, null);
+    assert.equal(parsed.preview, null);
+  }
+});
+
+test("parseBackup repairs legacy/corrupted records like storage load does", () => {
+  const parsed = parseBackup({
+    app: "pos-menu-manager", schemaVersion: 1, exportedAt: "2026-01-01T00:00:00.000Z",
+    data: {
+      items: [{ id: 7, name: "Soup", category: "Appetizers", price: 8.99, sku: "app-007" }, null],
+      sales: [{ total: 20, items: ["Cheeseburger"], at: "2026-01-01T12:00:00.000Z" }],
+      audit: ["legacy string entry"],
+      checks: [null, { table: 2 }],
+      kitchen: ["junk", { id: "t1", items: "nope" }],
+      settings: "junk",
+      zreports: [null, { at: "2026-01-01T00:00:00.000Z", checks: 1, revenue: 20 }],
+      demoSeeded: null,
+    },
+  });
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.items[0].sku, "APP-007");
+  assert.equal(parsed.data.items[1].name, "Unnamed item");
+  assert.equal(parsed.data.sales[0].legacy, true);
+  assert.ok(parsed.data.sales[0].id);
+  assert.deepEqual(parsed.data.audit, [{ at: null, role: "—", msg: "legacy string entry" }]);
+  assert.equal(parsed.data.checks.length, 1);
+  assert.equal(parsed.data.kitchen.length, 1);
+  assert.deepEqual(parsed.data.kitchen[0].items, []);
+  assert.deepEqual(parsed.data.settings, DEFAULT_SETTINGS);
+  assert.equal(parsed.data.zreports.length, 1);
+  assert.equal(parsed.preview.salesFrom, "2026-01-01T12:00:00.000Z");
+});
+
+test("mergeBackupData dedupes items by SKU/id and sales/checks/tickets by id", () => {
+  const current = backupFixture();
+  const incoming = backupFixture();
+  // Same SKU, different price/id: existing item wins, incoming skipped.
+  incoming.items = [
+    { ...incoming.items[0], id: "other-device-id", price: 99.99 },
+    { id: 1, name: "Duplicate id, new SKU", category: "Sides", price: 1, sku: "SID-999",
+      available: true, modifiers: "", station: "Fryer", stock: 5, favorite: false },
+    { id: "new-1", name: "New Item", category: "Desserts", price: 6.5, sku: "DES-099",
+      available: true, modifiers: "", station: "Pantry", stock: 9, favorite: false },
+  ];
+  incoming.sales = [
+    { ...incoming.sales[0], total: 999 }, // same id: existing wins
+    { ...incoming.sales[1], id: "sale-3", at: "2026-12-27T09:00:00.000Z" },
+  ];
+  incoming.checks = [{ ...incoming.checks[0] },
+    { ...incoming.checks[0], id: "check-2", table: 9 }];
+  incoming.kitchen = [{ ...incoming.kitchen[0] },
+    { ...incoming.kitchen[0], id: "ticket-2" }];
+  incoming.audit = [{ at: "2026-12-27T10:00:00.000Z", role: "Manager", msg: "Imported backup (merge)" },
+    ...incoming.audit];
+  incoming.zreports = [...incoming.zreports,
+    { at: "2026-12-27T23:00:00.000Z", checks: 5, revenue: 100, tax: 8, tips: 15, discount: 0 }];
+  incoming.settings = { ...incoming.settings, taxRate: 1 };
+  incoming.demoSeeded = { seededAt: "2027-01-01T00:00:00.000Z" };
+
+  const merged = mergeBackupData(current, incoming);
+  assert.deepEqual(merged.items.map((i) => i.sku), ["ENT-001", "ENT-099", "DES-099"]);
+  assert.equal(merged.items[0].price, 14.99); // existing wins over 99.99
+  assert.deepEqual(merged.sales.map((s) => s.id), ["sale-1", "sale-2", "sale-3"]);
+  assert.equal(merged.sales[0].total, 37.89); // existing wins over 999
+  assert.deepEqual(merged.checks.map((c) => c.id), ["check-1", "check-2"]);
+  assert.deepEqual(merged.kitchen.map((t) => t.id), ["ticket-1", "ticket-2"]);
+  assert.equal(merged.audit.length, 3); // 2 shared deduped + 1 new, newest first
+  assert.equal(merged.audit[0].msg, "Imported backup (merge)");
+  assert.equal(merged.zreports.length, 2);
+  // Settings and demo flag stay with this device on merge.
+  assert.equal(merged.settings.taxRate, 7.5);
+  assert.deepEqual(merged.demoSeeded, current.demoSeeded);
+  // Pure: inputs untouched.
+  assert.equal(current.items.length, 2);
+  assert.equal(incoming.items.length, 3);
+  assert.equal(current.sales.length, 2);
+});
+
+test("mergeBackupData into an empty install restores collections; preview handles no sales", () => {
+  const empty = normalizeBackupData({});
+  const merged = mergeBackupData(empty, backupFixture());
+  const fixture = backupFixture();
+  assert.deepEqual(merged.items, fixture.items);
+  assert.deepEqual(merged.sales, fixture.sales);
+  assert.deepEqual(merged.checks, fixture.checks);
+  assert.deepEqual(merged.kitchen, fixture.kitchen);
+  assert.deepEqual(merged.zreports, fixture.zreports);
+  assert.deepEqual(merged.demoSeeded, fixture.demoSeeded); // adopted when unset here
+  assert.deepEqual(merged.settings, DEFAULT_SETTINGS); // merge keeps local settings
+
+  const parsed = parseBackup(buildBackup({ ...backupFixture(), sales: [] }));
+  assert.equal(parsed.preview.sales, 0);
+  assert.equal(parsed.preview.salesFrom, null);
+  assert.equal(parsed.preview.salesTo, null);
 });
