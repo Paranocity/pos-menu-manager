@@ -137,6 +137,21 @@
     <h3>Audit Log</h3>
     <div id="audit"></div>
   </section>
+
+  <section class="card" id="pos-advanced">
+    <h2>Tables, Servers &amp; Sales by Category</h2>
+    <div class="row">
+      <label>Table # <input id="table-num" type="number" min="1" value="1"></label>
+      <label>Server <input id="server-name" placeholder="Server name"></label>
+      <button type="button" id="void-btn" class="secondary">Void Last Item (Manager)</button>
+      <button type="button" id="comp-btn" class="secondary">Comp Check (Manager)</button>
+    </div>
+    <p id="table-info" class="muted"></p>
+    <h3>Revenue by Category</h3>
+    <div id="cat-sales"></div>
+    <h3>Hourly Sales</h3>
+    <div id="hourly"></div>
+  </section>
 </main>
 
 <footer><p>Built by Binyam Dirar — POS / digital menu experience, Boyd Gaming.</p></footer>

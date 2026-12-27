@@ -327,3 +327,20 @@ document.getElementById("import").addEventListener("change",e=>{
 });
 renderExtras();
 
+
+// ===== Advanced POS extras =====
+function renderPosAdvanced(){
+  const byCat={},byHour={};
+  sales.forEach(o=>{const h=new Date(o.at).getHours();byHour[h]=(byHour[h]||0)+o.total;});
+  check.forEach(c=>byCat[c.category]=(byCat[c.category]||0)+c.price);
+  const maxC=Math.max(1,...Object.values(byCat));
+  document.getElementById("cat-sales").innerHTML=Object.keys(byCat).length?Object.entries(byCat).map(([c,v])=>
+    `<div class="bar-row"><span class="bar-label">${escapeHtml(c)}</span><span class="bar-track"><span class="bar" style="width:${Math.round(v/maxC*100)}%"></span></span><span class="bar-count">${money(v)}</span></div>`).join("")
+    :"<p class='muted'>Add items to a check to see category revenue.</p>";
+  document.getElementById("hourly").innerHTML=Object.keys(byHour).length?Object.entries(byHour).map(([h,v])=>`<p>${h}:00 — <b>${money(v)}</b></p>`).join(""):"<p class='muted'>Close checks to build hourly sales.</p>";
+  document.getElementById("table-info").textContent=`Table ${document.getElementById("table-num").value} • Server: ${document.getElementById("server-name").value||"—"} • Items on check: ${check.length}`;
+}
+document.getElementById("void-btn").onclick=()=>{if(role!=="Manager")return alert("Manager PIN required (9999)");const removed=check.pop();audit(`Voided ${removed?removed.name:"nothing"}`);renderExtras();renderPosAdvanced();};
+document.getElementById("comp-btn").onclick=()=>{if(role!=="Manager")return alert("Manager PIN required (9999)");document.getElementById("discount").value=100;audit("Comped check 100%");renderExtras();renderPosAdvanced();};
+["table-num","server-name"].forEach(id=>document.getElementById(id).addEventListener("input",renderPosAdvanced));
+const _renderExtras2=renderExtras;renderExtras=function(){_renderExtras2();renderPosAdvanced();};renderExtras();
