@@ -22,13 +22,14 @@ and closing the day.
 | `9999` | Manager | Everything, plus menu edits, settings, voids, comps, import, Z-out     |
 
 Guests (no login) can browse the menu and build a check; payment and
-kitchen firing ask for a login.
+kitchen firing ask for a login. The PIN values live only in this
+README — the app UI itself never prints them.
 
 ## Views
 
 - **Dashboard** — revenue today, average check, open checks, tips, 86'd
-  and low-stock alerts, revenue-by-category and hourly charts, top
-  movers, menu health, recent closed checks.
+  and low-stock alerts, revenue-by-category, hourly and last-7-days
+  charts, top movers, menu health, recent closed checks.
 - **Order** — searchable item grid with category chips and ★ favorites
   (quick keys), combo meals, and a guest-check panel. Multiple checks
   stay open as table tabs; each has its own table #, server, guest
@@ -72,6 +73,17 @@ app are migrated in place (same storage keys, richer records); open
 checks, kitchen tickets, settings and Z-reports persist across reloads.
 CSV import understands quoted fields (commas inside modifiers work),
 maps columns by header name, and skips duplicate SKUs.
+
+**Demo sales:** on first load, if there is no sales history at all, the
+app seeds a clearly-labeled week of sample closed checks (marked
+"Demo data" on the Dashboard and `demo: true` on each record) so the
+KPIs and charts have something to show. It never seeds into an install
+that already has sales. The sample checks clear themselves when you
+close your first real check, and can also be removed with the
+Dashboard's "Clear demo data" button, a Z-out, or Admin's "Clear sales
+history" — after any of those, a flag (`pos-demo-seeded-v1`) stops the
+demo data from ever re-seeding. (To see the first-run demo again,
+clear that key and `pos-sales` in your browser's local storage.)
 
 ## How to run
 

@@ -22,6 +22,7 @@
      pos-kitchen-v1     kitchen tickets
      pos-settings-v1    tax / happy hour / thresholds / last Z-out
      pos-zreports-v1    end-of-day Z-report history
+     pos-demo-seeded-v1 flag: demo sales seeded / dismissed (never re-seed)
    ============================================================ */
 "use strict";
 
@@ -118,6 +119,7 @@ const KEYS = {
   kitchen: "pos-kitchen-v1",
   settings: "pos-settings-v1",
   zreports: "pos-zreports-v1",
+  demoSeeded: "pos-demo-seeded-v1",
 };
 const DEFAULT_SETTINGS = {
   taxRate: 8.375,        // percent
@@ -361,6 +363,129 @@ function summarize(sales) {
 const topEntries = (obj, limit = 6) =>
   Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, limit);
 
+
+/* ----- Demo sales seeding -----
+   First load only: if there are no closed checks at all and the demo
+   flag has never been set, seed a clearly-labeled week of sample
+   sales (demo: true on every record) so the dashboard and reports
+   have something to show. Existing sales are never touched or mixed
+   with: an install that already has sales just gets the flag set,
+   and clearing demo data (banner button, first real check, Z-out or
+   Clear sales history) leaves the flag set so it never re-seeds. */
+function buildDemoSales(items, settings = DEFAULT_SETTINGS, now = new Date()) {
+  const pool = items.filter((i) => i.available);
+  const usable = pool.length >= 5 ? pool : items;
+  if (!usable.length) return [];
+  // Deterministic RNG so the sample week is stable between reloads.
+  let seed = 20261227;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+  const catWeight = { Entrees: 3, Drinks: 3, Appetizers: 2, Sides: 2, Breakfast: 2, Desserts: 1 };
+  const weighted = [];
+  usable.forEach((item) => {
+    const w = (catWeight[item.category] || 1) * (item.favorite ? 3 : 1);
+    for (let i = 0; i < w; i += 1) weighted.push(item);
+  });
+  const servers = ["Alex", "Jordan", "Sam", "Taylor", "Riley"];
+  const serviceHours = [7, 8, 9, 11, 12, 12, 13, 17, 18, 18, 19, 19, 20, 21];
+  const sales = [];
+  let seq = 0;
+
+  const makeCheck = (at) => {
+    seq += 1;
+    const outlet = rand() < 0.78 ? "cafe" : rand() < 0.55 ? "steakhouse" : "bar";
+    const lineCount = rand() < 0.35 ? 1 : rand() < 0.72 ? 2 : rand() < 0.93 ? 3 : 4;
+    const chosen = new Map();
+    for (let i = 0; i < lineCount; i += 1) {
+      const item = pick(weighted);
+      const qty = rand() < 0.82 ? 1 : 2;
+      if (chosen.has(item.id)) chosen.get(item.id).qty += qty;
+      else chosen.set(item.id, {
+        name: item.name, category: item.category, station: item.station,
+        qty, unitPrice: priceFor(item, outlet, false, settings), mods: [],
+      });
+    }
+    const lines = [...chosen.values()];
+    const discountPct = rand() < 0.08 ? 10 : 0;
+    const tipPct = pick([15, 18, 18, 20, 20, 25]);
+    const totals = computeTotals(lines, { discountPct, tipPct, taxRate: settings.taxRate });
+    return {
+      id: `demo-${seq}`, demo: true, at: at.toISOString(),
+      table: 1 + Math.floor(rand() * 24), server: pick(servers),
+      guests: pick([1, 2, 2, 2, 3, 4]), outlet,
+      subtotal: totals.subtotal, discount: totals.discount, discountPct,
+      tax: totals.tax, tip: totals.tip, tipPct, total: totals.total,
+      split: 1, voidTotal: rand() < 0.05 ? round2(4 + rand() * 12) : 0, comped: false,
+      payment: { method: rand() < 0.72 ? "Card" : "Cash", tendered: null, change: null },
+      lines,
+    };
+  };
+
+  // Six full past days at café service hours (weekends busier)…
+  for (let daysAgo = 6; daysAgo >= 1; daysAgo -= 1) {
+    const day = new Date(now); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - daysAgo);
+    const weekend = day.getDay() === 0 || day.getDay() === 6;
+    const count = 16 + Math.floor(rand() * 9) + (weekend ? 6 : 0);
+    for (let i = 0; i < count; i += 1) {
+      const at = new Date(day);
+      at.setHours(pick(serviceHours), Math.floor(rand() * 60), 0, 0);
+      sales.push(makeCheck(at));
+    }
+  }
+  // …plus today so far, spread from opening (or midnight) up to now,
+  // so today's KPIs and hourly chart are populated whenever it loads.
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const startMin = nowMin > 7 * 60 ? 7 * 60 : 0;
+  const todayCount = 14 + Math.floor(rand() * 8);
+  for (let i = 0; i < todayCount; i += 1) {
+    const at = new Date(now); at.setHours(0, 0, 0, 0);
+    const minute = nowMin - startMin > 5
+      ? startMin + Math.floor(rand() * (nowMin - startMin))
+      : Math.max(1, nowMin - Math.floor(rand() * 4));
+    at.setMinutes(minute);
+    sales.push(makeCheck(at));
+  }
+  return sales.sort((a, b) => new Date(a.at) - new Date(b.at));
+}
+
+function seedDemoSalesIfNeeded() {
+  if (typeof localStorage === "undefined") return; // Node tests: no seeding
+  if (store.read(KEYS.demoSeeded, null)) return; // seeded or dismissed before
+  if (state.sales.length) {
+    // Established install with real history: never seed into it.
+    store.write(KEYS.demoSeeded, { dismissedAt: new Date().toISOString(), reason: "existing-sales" });
+    return;
+  }
+  const demo = buildDemoSales(state.items, state.settings);
+  if (!demo.length) return;
+  state.sales = demo;
+  store.write(KEYS.demoSeeded, { seededAt: new Date().toISOString(), checks: demo.length });
+  persist.sales();
+  state.audit.unshift({
+    at: new Date().toISOString(), role: "System",
+    msg: `Seeded ${demo.length} demo sample checks (first load, no sales history yet)`,
+  });
+  state.audit = state.audit.slice(0, 100);
+  persist.audit();
+}
+
+// Remove only the seeded sample checks; real sales are untouched and
+// the flag stays set so demo data never comes back on its own.
+function purgeDemoSales(reason) {
+  const count = state.sales.filter((s) => s.demo).length;
+  if (!count) return 0;
+  state.sales = state.sales.filter((s) => !s.demo);
+  store.write(KEYS.demoSeeded, {
+    ...(store.read(KEYS.demoSeeded, {}) || {}),
+    clearedAt: new Date().toISOString(), reason,
+  });
+  persist.sales();
+  return count;
+}
+
 /* ---------- 6. CSV (pure) ---------- */
 // RFC-4180-style parser: quoted fields, embedded commas/quotes/newlines.
 function parseCSV(text) {
@@ -455,6 +580,7 @@ function renderTopbar() {
 
 /* ----- Dashboard ----- */
 function renderDashboard() {
+  $("demo-banner").hidden = !state.sales.some((s) => s.demo);
   const today = state.sales.filter((s) => isSameDay(s.at));
   const sum = summarize(today);
   const all = summarize(state.sales);
@@ -482,6 +608,18 @@ function renderDashboard() {
   $("dash-hourly").innerHTML = barChart(
     Object.entries(sum.byHour).sort((a, b) => a[0] - b[0])
       .map(([h, v]) => [hourLabel(Number(h)), round2(v)]), money);
+  // Revenue for each of the last 7 calendar days, oldest first.
+  const week = Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - (6 - i));
+    const label = i === 6 ? "Today"
+      : day.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const total = state.sales.filter((s) => isSameDay(s.at, day))
+      .reduce((sum, s) => sum + (s.total || 0), 0);
+    return [label, round2(total)];
+  });
+  $("dash-week").innerHTML = week.some(([, v]) => v > 0)
+    ? barChart(week, money)
+    : emptyState("No sales in the last 7 days", "Close a check and the week will chart here.", "i-chart");
   $("dash-top").innerHTML = rankList(topEntries(all.topItems), (n) => `× ${n}`);
 
   const alerts = [];
@@ -512,14 +650,14 @@ function renderDashboard() {
   const recent = [...state.sales].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 6);
   $("dash-recent").innerHTML = recent.length ? `
     <table class="data-table"><thead><tr>
-      <th scope="col">Closed</th><th scope="col">Table</th><th scope="col">Server</th>
-      <th scope="col">Items</th><th scope="col">Payment</th><th scope="col" class="num">Total</th>
+      <th scope="col">Closed</th><th scope="col">Table</th><th scope="col" class="col-secondary">Server</th>
+      <th scope="col">Items</th><th scope="col" class="col-secondary">Payment</th><th scope="col" class="num">Total</th>
     </tr></thead><tbody>
     ${recent.map((s) => `<tr>
-      <td>${escapeHtml(new Date(s.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</td>
-      <td>${s.table ?? "—"}</td><td>${escapeHtml(s.server || "—")}</td>
+      <td>${escapeHtml(new Date(s.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}${s.demo ? ` <span class="badge info">Demo</span>` : ""}</td>
+      <td>${s.table ?? "—"}</td><td class="col-secondary">${escapeHtml(s.server || "—")}</td>
       <td>${(s.lines || []).reduce((n, l) => n + (l.qty || 1), 0)}</td>
-      <td>${escapeHtml(s.payment?.method || "—")}</td>
+      <td class="col-secondary">${escapeHtml(s.payment?.method || "—")}</td>
       <td class="num"><b>${money(s.total)}</b></td></tr>`).join("")}
     </tbody></table>`
     : emptyState("No closed checks yet", "Take an order, pay the check, and it will land here.");
@@ -638,7 +776,7 @@ function renderCheckPanel() {
 
   $("order-hint").textContent = canServe()
     ? `${OUTLETS[check.outlet].label} pricing · Table ${check.table} · ${check.guests} guest${check.guests === 1 ? "" : "s"}`
-    : "Browsing as Guest — log in (Server 1234 / Manager 9999) to send to kitchen or take payment.";
+    : "Browsing as Guest — log in with a staff PIN to send to kitchen or take payment.";
 }
 
 /* ----- Menu ----- */
@@ -650,11 +788,11 @@ function renderMenu() {
   $("items-body").innerHTML = visible.map((item) => `
     <tr>
       <td><span class="item-name">${item.favorite ? "★ " : ""}${escapeHtml(item.name)}</span>
-        <div class="item-sub">${escapeHtml(item.station)}${item.modifiers ? ` · ${escapeHtml(item.modifiers)}` : ""}</div></td>
-      <td>${escapeHtml(item.category)}</td>
+        <div class="item-sub">${escapeHtml(item.category)} · ${escapeHtml(item.station)} · stock ${item.stock}${item.modifiers ? ` · ${escapeHtml(item.modifiers)}` : ""}</div></td>
+      <td class="col-secondary">${escapeHtml(item.category)}</td>
       <td class="num"><b>${money(item.price)}</b></td>
-      <td>${escapeHtml(item.sku || "—")}</td>
-      <td class="num ${item.stock === 0 ? "stock-out" : item.stock <= state.settings.lowStock ? "stock-low" : ""}">${item.stock}</td>
+      <td class="col-secondary">${escapeHtml(item.sku || "—")}</td>
+      <td class="num col-stock ${item.stock === 0 ? "stock-out" : item.stock <= state.settings.lowStock ? "stock-low" : ""}">${item.stock}</td>
       <td><span class="badge ${item.available ? "on" : "off"}">${item.available ? "Available" : "86'd"}</span></td>
       <td><div class="row-actions">
         <button type="button" class="btn btn-ghost btn-sm" data-action="menu-add" data-id="${item.id}" ${item.available ? "" : "disabled"}>Add</button>
@@ -670,7 +808,7 @@ function renderMenu() {
     `${state.items.filter((i) => i.available).length} available · ${state.items.filter((i) => !i.available).length} 86'd · average price ${money(avg)}`;
   $("menu-form-hint").textContent = isManager()
     ? "Manager mode: price changes are written to the audit log."
-    : "Menu edits need a Manager login (PIN 9999). Servers can 86 / restore items.";
+    : "Menu edits need a Manager login. Servers can 86 / restore items.";
 }
 
 /* ----- Kitchen ----- */
@@ -730,9 +868,13 @@ function renderReports() {
   const sum = summarize(scoped);
   document.querySelectorAll("[data-action='report-scope']").forEach((btn) =>
     btn.classList.toggle("active", btn.dataset.scope === state.reportScope));
-  $("report-note").textContent = sum.legacy
-    ? `${sum.legacy} check${sum.legacy === 1 ? "" : "s"} predate the upgrade — revenue and items only, no tax/tip/category detail.`
-    : "";
+  const demoCount = scoped.filter((s) => s.demo).length;
+  $("report-note").textContent = [
+    demoCount ? `Includes ${demoCount} demo sample check${demoCount === 1 ? "" : "s"} — clear them from the Dashboard.` : "",
+    sum.legacy
+      ? `${sum.legacy} check${sum.legacy === 1 ? "" : "s"} predate the upgrade — revenue and items only, no tax/tip/category detail.`
+      : "",
+  ].filter(Boolean).join(" ");
 
   $("report-kpis").innerHTML = [
     kpiCard("Revenue", money(sum.revenue), `${sum.checks} checks closed`),
@@ -789,7 +931,7 @@ function renderZReport() {
     <h3 style="margin:16px 0 8px;font-size:14.5px">Previous Z-outs</h3>
     <div class="stat-rows">${[...state.zreports].reverse().slice(0, 5).map((z) => `
       <div class="stat-row"><span>${escapeHtml(new Date(z.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}
-        · ${z.checks} checks</span><b>${money(z.revenue)}</b></div>`).join("")}</div>` : "";
+        · ${z.checks} checks${z.demo ? ` <span class="badge info">Demo</span>` : ""}</span><b>${money(z.revenue)}</b></div>`).join("")}</div>` : "";
 }
 
 /* ----- Admin ----- */
@@ -803,7 +945,7 @@ function renderAdmin() {
   sync("set-happy-discount", s.happyDiscount);
   $("settings-hint").textContent = isManager()
     ? "Changes apply immediately to new pricing and totals."
-    : "Settings are read-only until a Manager logs in (PIN 9999).";
+    : "Settings are read-only until a Manager logs in.";
 
   const reorder = state.items
     .filter((i) => i.stock <= s.lowStock)
@@ -818,14 +960,14 @@ function renderAdmin() {
     a.stock - b.stock || a.name.localeCompare(b.name));
   $("inventory-wrap").innerHTML = `
     <table class="data-table"><thead><tr>
-      <th scope="col">Item</th><th scope="col">Category</th><th scope="col">Station</th>
+      <th scope="col">Item</th><th scope="col" class="col-secondary">Category</th><th scope="col" class="col-secondary">Station</th>
       <th scope="col" class="num">Stock</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Adjust</span></th>
     </tr></thead><tbody>
     ${sorted.map((item) => `<tr>
       <td><span class="item-name">${escapeHtml(item.name)}</span>
-        <div class="item-sub">${escapeHtml(item.sku || "—")}</div></td>
-      <td>${escapeHtml(item.category)}</td>
-      <td>${escapeHtml(item.station)}</td>
+        <div class="item-sub">${escapeHtml(item.category)} · ${escapeHtml(item.station)}${item.sku ? ` · ${escapeHtml(item.sku)}` : ""}</div></td>
+      <td class="col-secondary">${escapeHtml(item.category)}</td>
+      <td class="col-secondary">${escapeHtml(item.station)}</td>
       <td class="num ${item.stock === 0 ? "stock-out" : item.stock <= s.lowStock ? "stock-low" : ""}"><b>${item.stock}</b></td>
       <td>${item.stock === 0 ? `<span class="badge off">Out · 86'd</span>`
         : item.stock <= s.lowStock ? `<span class="badge warn">Reorder ${Math.max(1, s.lowStock * 3 - item.stock)}</span>`
@@ -913,13 +1055,13 @@ function confirmDialog(title, message, confirmLabel = "Confirm") {
 
 function requireServe(actionLabel) {
   if (canServe()) return true;
-  toast(`Log in to ${actionLabel} — Server PIN 1234 or Manager PIN 9999.`, "error");
+  toast(`Log in with a staff PIN to ${actionLabel}.`, "error");
   $("pin").focus();
   return false;
 }
 function requireManager(actionLabel) {
   if (isManager()) return true;
-  toast(`Manager login required to ${actionLabel} (PIN 9999).`, "error");
+  toast(`Manager login required to ${actionLabel}.`, "error");
   if (!canServe()) $("pin").focus();
   return false;
 }
@@ -1113,6 +1255,7 @@ function closeCheck(method, tendered) {
     if (line.components) line.components.forEach((name) => decrementStock(name, line.qty));
     else decrementStock(line.name, line.qty);
   });
+  const purgedDemo = purgeDemoSales("first-real-check");
   state.sales.push({
     id: uid(), at: new Date().toISOString(),
     table: check.table, server: check.server, guests: check.guests, outlet: check.outlet,
@@ -1137,6 +1280,10 @@ function closeCheck(method, tendered) {
     { label: "Print receipt", className: "btn-primary", onClick: () => printText(receipt) },
   ]);
   toast(`Table ${check.table} closed — ${money(totals.total)} by ${method}.`, "success");
+  if (purgedDemo) {
+    audit(`Cleared ${purgedDemo} demo sample checks (first real check closed)`);
+    toast("Demo sample sales cleared — reports now show only real checks.");
+  }
 }
 
 /* ---------- 10. Menu, kitchen, admin & data actions ---------- */
@@ -1323,7 +1470,7 @@ const ACTIONS = {
     $("pin").value = "";
     if (!role) {
       audit("Failed login attempt");
-      toast("That PIN isn't recognized. Demo PINs: Server 1234, Manager 9999.", "error");
+      toast("That PIN isn't recognized. Demo PINs are listed in the project README.", "error");
       return;
     }
     state.role = role;
@@ -1498,6 +1645,13 @@ const ACTIONS = {
     persist.items(); resetItemForm(); render();
     toast("Sample menu restored (55 items).", "success");
   },
+  "clear-demo": () => {
+    const cleared = purgeDemoSales("cleared-from-dashboard");
+    if (!cleared) { render(); return; }
+    audit(`Cleared ${cleared} demo sample checks`);
+    render();
+    toast(`Demo data cleared (${cleared} sample checks). It will not be re-seeded.`, "success");
+  },
   "clear-sales": async () => {
     if (!requireManager("clear sales history")) return;
     if (!await confirmDialog("Clear sales history?",
@@ -1505,6 +1659,7 @@ const ACTIONS = {
     state.sales = [];
     state.zreports = [];
     state.settings.lastZAt = null;
+    store.write(KEYS.demoSeeded, { clearedAt: new Date().toISOString(), reason: "clear-sales-history" });
     audit("Cleared sales history");
     persist.sales(); persist.zreports(); persist.settings(); render();
     toast("Sales history cleared.");
@@ -1536,17 +1691,24 @@ const ACTIONS = {
     if (!requireManager("run Z-out")) return;
     const { sales } = zPeriodSales();
     const sum = summarize(sales);
+    const demoInPeriod = state.sales.some((s) => s.demo);
     if (!await confirmDialog("Close the day (Z-out)?",
-      `Archive this period (${sum.checks} checks, ${money(sum.revenue)}) and start a fresh Z period? Sales records are kept for reporting.`,
+      `Archive this period (${sum.checks} checks, ${money(sum.revenue)}) and start a fresh Z period? Real sales records are kept for reporting.`
+      + (demoInPeriod ? " Demo sample checks will be removed." : ""),
       "Close day")) return;
     state.zreports.push({
       at: new Date().toISOString(), checks: sum.checks, revenue: sum.revenue,
       tax: sum.tax, tips: sum.tips, discount: sum.discount,
+      ...(demoInPeriod ? { demo: true } : {}),
     });
     state.settings.lastZAt = new Date().toISOString();
     audit(`Z-out: ${sum.checks} checks, ${money(sum.revenue)} net revenue`);
+    const purgedDemo = purgeDemoSales("z-out");
+    if (purgedDemo) audit(`Cleared ${purgedDemo} demo sample checks at Z-out`);
     persist.zreports(); persist.settings(); render();
-    toast("Day closed. Z-report archived; a new period has started.", "success");
+    toast(purgedDemo
+      ? "Day closed. Z-report archived and demo sample sales removed."
+      : "Day closed. Z-report archived; a new period has started.", "success");
   },
   "stock-inc": (el) => adjustStock(el.dataset.id, 1),
   "stock-dec": (el) => adjustStock(el.dataset.id, -1),
@@ -1671,6 +1833,7 @@ function init() {
   $("set-happy-start").innerHTML = hourOptions;
   $("set-happy-end").innerHTML = hourOptions;
   bindEvents();
+  seedDemoSalesIfNeeded();
   persist.checks();
   setView("dashboard");
 }
@@ -1684,6 +1847,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     SAMPLE, DEFAULT_SETTINGS, round2, clamp, money, escapeHtml,
     normalizeItem, normalizeSale, normalizeAudit, isHappyHour,
-    priceFor, parseModifiers, computeTotals, summarize, parseCSV, toCSV,
+    priceFor, parseModifiers, computeTotals, summarize, parseCSV, toCSV, buildDemoSales,
   };
 }

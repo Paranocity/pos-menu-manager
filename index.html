@@ -82,6 +82,13 @@
 
       <!-- ===== Dashboard ===== -->
       <section class="view" id="view-dashboard" aria-label="Dashboard">
+        <div class="demo-banner" id="demo-banner" hidden>
+          <span class="badge info">Demo data</span>
+          <p>Sample sales history is loaded so the dashboard, charts and reports
+            have something to show. It clears itself when you close your first
+            real check — or clear it now.</p>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="clear-demo">Clear demo data</button>
+        </div>
         <div class="kpi-grid" id="kpi-grid"></div>
         <div class="grid-2">
           <article class="card">
@@ -93,6 +100,10 @@
             <div id="dash-hourly"></div>
           </article>
         </div>
+        <article class="card">
+          <div class="card-head"><h2>Revenue — last 7 days</h2><span class="card-sub" id="dash-week-sub">Closed checks</span></div>
+          <div id="dash-week"></div>
+        </article>
         <div class="grid-3">
           <article class="card">
             <div class="card-head"><h2>Top movers</h2><span class="card-sub">All time</span></div>
@@ -258,8 +269,8 @@
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr>
-                  <th scope="col">Item</th><th scope="col">Category</th><th scope="col" class="num">Price</th>
-                  <th scope="col">SKU</th><th scope="col" class="num">Stock</th><th scope="col">Status</th>
+                  <th scope="col">Item</th><th scope="col" class="col-secondary">Category</th><th scope="col" class="num">Price</th>
+                  <th scope="col" class="col-secondary">SKU</th><th scope="col" class="num col-stock">Stock</th><th scope="col">Status</th>
                   <th scope="col"><span class="sr-only">Actions</span></th>
                 </tr></thead>
                 <tbody id="items-body"></tbody>
@@ -371,8 +382,9 @@
                 <button type="button" class="btn btn-ghost btn-sm" data-action="reset-menu">Reset sample menu</button>
                 <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="clear-sales">Clear sales history</button>
               </div>
-              <p class="hint">Demo PINs — Server <strong>1234</strong> · Manager <strong>9999</strong>.
-                Guests can browse and build a check; sending to kitchen and payment need Server or Manager;
+              <p class="hint">Staff log in with a PIN in the top bar (demo PINs are documented
+                in the project README, not in the app). Guests can browse and build a check;
+                sending to kitchen and payment need Server or Manager;
                 menu edits, settings, voids, comps and Z-out need Manager.</p>
             </div>
           </article>
