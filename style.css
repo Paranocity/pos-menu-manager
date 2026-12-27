@@ -55,3 +55,16 @@ tbody tr:hover { background: #dbeafe; }
 .badge.on { background: #2563eb; color: #fff; }
 .badge.off { background: #000; color: #7dd3fc; }
 footer { color: #1e3a8a; font-weight: 600; }
+
+/* Keep status badges and action buttons on one line */
+.badge { display: inline-block; white-space: nowrap; }
+td button { white-space: nowrap; }
+@media (max-width: 700px) {
+  th, td { padding: 8px 4px; font-size: 13px; }
+  th:nth-child(1), td:nth-child(1) { width: 30%; }
+  th:nth-child(3), td:nth-child(3) { width: 18%; }
+  th:nth-child(5), td:nth-child(5) { width: 27%; }
+  th:nth-child(6), td:nth-child(6) { width: 25%; }
+  .badge { font-size: 11px; padding: 3px 6px; }
+  td button.small { font-size: 12px; padding: 6px 4px; }
+}
