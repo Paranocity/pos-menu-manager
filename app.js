@@ -591,7 +591,7 @@ function barChart(entries, format) {
   return entries.map(([label, value]) => `
     <div class="bar-row">
       <span class="bar-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
-      <span class="bar-track"><span class="bar" style="width:${Math.max(2, Math.round(value / max * 100))}%"></span></span>
+      <span class="bar-track" aria-hidden="true"><span class="bar" style="width:${Math.max(2, Math.round(value / max * 100))}%"></span></span>
       <span class="bar-count">${format(value)}</span>
     </div>`).join("");
 }
@@ -602,6 +602,46 @@ function rankList(entries, formatMeta) {
       <span class="rank-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
       <span class="rank-meta">${formatMeta(value)}</span></li>`).join("")}</ol>`;
 }
+/* Focus preservation across innerHTML re-renders: capture a descriptor
+   of the focused control before a renderer replaces DOM, then restore
+   focus to the recreated equivalent. Without this, every action that
+   re-renders (chips, tabs, steppers, ticket buttons, the 30s kitchen
+   refresh) drops keyboard focus to <body>. */
+function captureFocus() {
+  const el = document.activeElement;
+  if (!el || el === document.body) return null;
+  const actionEl = el.closest?.("[data-action]");
+  if (actionEl) {
+    const d = actionEl.dataset;
+    return { action: d.action, id: d.id, cat: d.cat, station: d.station, scope: d.scope, index: d.index, view: d.view };
+  }
+  return el.id ? { elementId: el.id } : null;
+}
+function findFocusTarget(desc) {
+  if (!desc) return null;
+  if (desc.elementId) return document.getElementById(desc.elementId);
+  const candidates = [...document.querySelectorAll(`[data-action="${desc.action}"]`)];
+  const matches = (el, keys) => keys.every((k) => desc[k] === undefined || el.dataset[k] === desc[k]);
+  const visible = (el) => el && !el.closest("[hidden]");
+  return candidates.find((el) => matches(el, ["id", "cat", "station", "scope", "index", "view"]) && visible(el))
+    // Same record, different action (e.g. ticket-advance becomes ticket-recall)
+    || (desc.id !== undefined
+      ? [...document.querySelectorAll("[data-id]")].find((el) => el.dataset.id === desc.id && visible(el))
+      : null)
+    // Safe same-action fallback only for filter/tab controls, never for
+    // destructive row actions (focus must not land on another Delete).
+    || (["order-cat", "kitchen-station", "report-scope", "switch-check"].includes(desc.action)
+      ? candidates.find(visible) : null)
+    || (desc.action?.startsWith("line-") ? $("check-lines") : null);
+}
+function restoreFocus(desc) {
+  if (!desc) return;
+  const active = document.activeElement;
+  if (active && active !== document.body) return; // focus survived (static element)
+  const target = findFocusTarget(desc);
+  if (target) target.focus({ preventScroll: true });
+}
+
 const kpiCard = (label, value, note = "", tone = "") => `
   <div class="kpi ${tone}"><div class="kpi-label">${escapeHtml(label)}</div>
   <div class="kpi-value">${escapeHtml(value)}</div>
@@ -625,6 +665,8 @@ function renderTopbar() {
   $("happy-btn").textContent = state.happyOverride === null ? "Override" : "Follow clock";
   $("happy-btn").title = state.happyOverride === null
     ? "Manually turn happy hour on/off" : "Return happy hour to its schedule";
+  $("happy-btn").setAttribute("aria-label", state.happyOverride === null
+    ? "Override happy hour" : "Return happy hour to its schedule");
   const rolePill = $("role-pill");
   rolePill.textContent = state.role;
   rolePill.className = `pill pill-role ${state.role.toLowerCase()}`;
@@ -634,16 +676,17 @@ function renderTopbar() {
   const openCount = state.checks.filter((c) => c.lines.length).length;
   const navChecks = $("nav-open-checks");
   navChecks.hidden = openCount === 0;
-  navChecks.textContent = openCount;
+  navChecks.innerHTML = `${openCount}<span class="sr-only"> open checks</span>`;
   const activeTickets = state.kitchen.filter((t) => t.status !== "done").length;
   const navKitchen = $("nav-kitchen");
   navKitchen.hidden = activeTickets === 0;
-  navKitchen.textContent = activeTickets;
+  navKitchen.innerHTML = `${activeTickets}<span class="sr-only"> active tickets</span>`;
   $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 /* ----- Dashboard ----- */
 function renderDashboard() {
+  const _focus = captureFocus();
   $("demo-banner").hidden = !state.sales.some((s) => s.demo);
   const today = state.sales.filter((s) => isSameDay(s.at));
   const sum = summarize(today);
@@ -725,10 +768,12 @@ function renderDashboard() {
       <td class="num"><b>${money(s.total)}</b></td></tr>`).join("")}
     </tbody></table>`
     : emptyState("No closed checks yet", "Take an order, pay the check, and it will land here.");
+  restoreFocus(_focus);
 }
 
 /* ----- Order ----- */
 function renderOrder() {
+  const _focus = captureFocus();
   const check = activeCheck();
   const happy = happyNow();
 
@@ -758,17 +803,16 @@ function renderOrder() {
     const inSearch = !q || `${item.name} ${item.category} ${item.sku}`.toLowerCase().includes(q);
     return inCat && inSearch;
   });
-  $("order-grid").innerHTML = visible.length ? visible.map((item) => {
+  $("order-grid").innerHTML = visible.length ? visible.map((item, itemIndex) => {
     const price = priceFor(item, check.outlet, happy, state.settings);
     const base = priceFor(item, check.outlet, false, state.settings);
     const discounted = price < base;
     return `
-    <div class="item-card ${item.available ? "" : "is-86"}" role="button" tabindex="${item.available ? 0 : -1}"
-      data-action="add-item" data-id="${item.id}"
-      aria-label="Add ${escapeHtml(item.name)} to check, ${money(price)}${item.available ? "" : ", 86'd"}">
-      <button type="button" class="fav-btn ${item.favorite ? "is-fav" : ""}" data-action="toggle-fav" data-id="${item.id}"
-        aria-label="${item.favorite ? "Remove" : "Add"} ${escapeHtml(item.name)} ${item.favorite ? "from" : "to"} favorites"
-        aria-pressed="${item.favorite}">${icon("i-star")}</button>
+    <div class="item-card-wrap">
+    <button type="button" class="item-card ${item.available ? "" : "is-86"}"
+      data-action="add-item" data-id="${item.id}" tabindex="${itemIndex === 0 ? 0 : -1}"
+      aria-keyshortcuts="f" ${item.available ? "" : 'aria-disabled="true"'}
+      aria-label="Add ${escapeHtml(item.name)} to check, ${money(price)}${item.available ? "" : ", 86'd, unavailable"}">
       <span class="item-icon">${icon(CATEGORY_ICON[item.category] || "i-bowl")}</span>
       <span class="item-title">${escapeHtml(item.name)}</span>
       <span class="item-meta">
@@ -780,21 +824,30 @@ function renderOrder() {
       </span>
       <span class="item-price">${discounted ? `<span class="was">${money(base)}</span>` : ""}${money(price)}
         ${discounted ? `<span class="hh">Happy hr</span>` : ""}</span>
+    </button>
+    <button type="button" class="fav-btn ${item.favorite ? "is-fav" : ""}" data-action="toggle-fav" data-id="${item.id}" tabindex="-1"
+      aria-label="${item.favorite ? "Remove" : "Add"} ${escapeHtml(item.name)} ${item.favorite ? "from" : "to"} favorites"
+      aria-pressed="${item.favorite}">${icon("i-star")}</button>
     </div>`;
   }).join("")
     : emptyState("No items match", state.orderCat === "Favorites"
       ? "Star items to pin them here as quick keys." : "Try a different search or category.", "i-search");
 
+  $("order-results").textContent = `${visible.length} item${visible.length === 1 ? "" : "s"} shown`;
   renderCheckPanel();
+  restoreFocus(_focus);
 }
 
 function renderCheckPanel() {
+  const _focus = captureFocus();
   const check = activeCheck();
-  $("check-tabs").innerHTML = state.checks.map((c) => `
-    <button type="button" role="tab" aria-selected="${c.id === check.id}"
+  $("check-tabs").innerHTML = `<div class="check-tablist" role="tablist" aria-label="Open checks">`
+    + state.checks.map((c) => `
+    <button type="button" role="tab" aria-selected="${c.id === check.id}" aria-controls="check-lines"
+      tabindex="${c.id === check.id ? 0 : -1}"
       class="check-tab ${c.id === check.id ? "active" : ""}" data-action="switch-check" data-id="${c.id}">
       Table ${c.table}${c.lines.length ? `<span class="tab-total">${money(checkTotals(c).total)}</span>` : ""}
-    </button>`).join("") + `
+    </button>`).join("") + `</div>
     <button type="button" class="check-tab check-tab-new" data-action="new-check">${icon("i-plus")} New check</button>`;
 
   // Sync meta inputs without clobbering the field being typed in.
@@ -810,9 +863,9 @@ function renderCheckPanel() {
   $("check-lines").innerHTML = check.lines.length ? check.lines.map((line) => `
     <div class="check-line">
       <div class="qty-stepper" aria-label="Quantity for ${escapeHtml(line.name)}">
-        <button type="button" data-action="line-dec" data-id="${line.id}" aria-label="Decrease quantity">−</button>
-        <span class="qty-val">${line.qty}</span>
-        <button type="button" data-action="line-inc" data-id="${line.id}" aria-label="Increase quantity">+</button>
+        <button type="button" data-action="line-dec" data-id="${line.id}" aria-label="Decrease quantity of ${escapeHtml(line.name)}">−</button>
+        <span class="qty-val" aria-live="polite">${line.qty}</span>
+        <button type="button" data-action="line-inc" data-id="${line.id}" aria-label="Increase quantity of ${escapeHtml(line.name)}">+</button>
       </div>
       <div class="check-line-main">
         <div class="check-line-name">${escapeHtml(line.name)}
@@ -830,21 +883,24 @@ function renderCheckPanel() {
 
   const t = checkTotals(check);
   const perPerson = check.split > 1 ? round2(t.total / check.split) : null;
-  $("check-totals").innerHTML = `
+  const totalsHtml = `
     <div class="total-row"><span>Subtotal</span><span>${money(t.subtotal)}</span></div>
     ${t.discount ? `<div class="total-row"><span>Discount (${check.discountPct}%)</span><span class="neg">−${money(t.discount)}</span></div>` : ""}
     <div class="total-row"><span>Tax (${state.settings.taxRate}%)</span><span>${money(t.tax)}</span></div>
     <div class="total-row"><span>Tip (${check.tipPct}%)</span><span>${money(t.tip)}</span></div>
     <div class="total-row grand"><span>Total</span><span>${money(t.total)}</span></div>
     ${perPerson ? `<div class="total-row"><span>Split ${check.split} ways</span><span><b>${money(perPerson)}</b> / person</span></div>` : ""}`;
+  if ($("check-totals").innerHTML !== totalsHtml) $("check-totals").innerHTML = totalsHtml;
 
   $("order-hint").textContent = canServe()
     ? `${OUTLETS[check.outlet].label} pricing · Table ${check.table} · ${check.guests} guest${check.guests === 1 ? "" : "s"}`
     : "Browsing as Guest — log in with a staff PIN to send to kitchen or take payment.";
+  restoreFocus(_focus);
 }
 
 /* ----- Menu ----- */
 function renderMenu() {
+  const _focus = captureFocus();
   const q = state.menuQuery.trim().toLowerCase();
   const visible = state.items.filter((item) =>
     (!state.menuCat || item.category === state.menuCat)
@@ -873,11 +929,13 @@ function renderMenu() {
   $("menu-form-hint").textContent = isManager()
     ? "Manager mode: price changes are written to the audit log."
     : "Menu edits need a Manager login. Servers can 86 / restore items.";
+  restoreFocus(_focus);
 }
 
 /* ----- Kitchen ----- */
 const TICKET_FLOW = { new: ["preparing", "Start preparing"], preparing: ["ready", "Mark ready"], ready: ["done", "Bump — served"] };
 function renderKitchen() {
+  const _focus = captureFocus();
   const stations = ["All", ...STATIONS];
   $("kitchen-stations").innerHTML = stations.map((s) => `
     <button type="button" class="chip ${state.kitchenStation === s ? "active" : ""}"
@@ -907,7 +965,7 @@ function renderKitchen() {
             <span class="badge ${ticket.status === "ready" ? "on" : ticket.status === "done" ? "neutral" : ticket.status === "preparing" ? "warn" : "info"}">${ticket.status}</span></div>
           <div class="ticket-sub">${escapeHtml(OUTLETS[ticket.outlet]?.label || "Café")}${ticket.server ? ` · ${escapeHtml(ticket.server)}` : ""} · fired ${timeAgo(ticket.createdAt)}</div>
         </div>
-        <span class="ticket-timer ${late ? "late" : ""}">${icon("i-clock")}${mins}m</span>
+        <span class="ticket-timer ${late ? "late" : ""}" aria-label="${mins} minute${mins === 1 ? "" : "s"} elapsed${late ? ", late" : ""}">${icon("i-clock")}<span aria-hidden="true">${mins}m</span></span>
       </div>
       <ul class="ticket-items">
         ${items.map((i) => `<li><span class="ticket-qty">${i.qty}×</span>${escapeHtml(i.name)}
@@ -923,15 +981,19 @@ function renderKitchen() {
   }).join("")
     : emptyState("No tickets in the queue",
       "Send items from the Order view and they will fire here by station.", "i-bell");
+  restoreFocus(_focus);
 }
 
 /* ----- Reports ----- */
 function renderReports() {
+  const _focus = captureFocus();
   const scoped = state.reportScope === "today"
     ? state.sales.filter((s) => isSameDay(s.at)) : state.sales;
   const sum = summarize(scoped);
-  document.querySelectorAll("[data-action='report-scope']").forEach((btn) =>
-    btn.classList.toggle("active", btn.dataset.scope === state.reportScope));
+  document.querySelectorAll("[data-action='report-scope']").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.scope === state.reportScope);
+    btn.setAttribute("aria-pressed", String(btn.dataset.scope === state.reportScope));
+  });
   const demoCount = scoped.filter((s) => s.demo).length;
   $("report-note").textContent = [
     demoCount ? `Includes ${demoCount} demo sample check${demoCount === 1 ? "" : "s"} — clear them from the Dashboard.` : "",
@@ -967,6 +1029,7 @@ function renderReports() {
     : emptyState("No payments yet", "Close a check to see the payment mix.", "i-chart");
 
   renderZReport();
+  restoreFocus(_focus);
 }
 
 function zPeriodSales() {
@@ -1000,6 +1063,7 @@ function renderZReport() {
 
 /* ----- Admin ----- */
 function renderAdmin() {
+  const _focus = captureFocus();
   const s = state.settings;
   const sync = (id, value) => { const el = $(id); if (document.activeElement !== el) el.value = value; };
   sync("set-tax", s.taxRate);
@@ -1055,6 +1119,7 @@ function renderAdmin() {
       <span class="audit-msg">${escapeHtml(entry.msg)}</span>
     </div>`).join("")
     : emptyState("No audit entries yet", "Logins, price changes, voids and manager actions log here.", "i-book");
+  restoreFocus(_focus);
 }
 
 const RENDERERS = {
@@ -1069,11 +1134,12 @@ function render() {
   renderTopbar();
   RENDERERS[state.view]();
 }
-function setView(view) {
+function setView(view, focusHeading = false) {
   state.view = view;
   Object.keys(VIEW_META).forEach((key) => { $(`view-${key}`).hidden = key !== view; });
   render();
   $("content").scrollIntoView({ block: "start" });
+  if (focusHeading) $("view-title").focus({ preventScroll: true });
 }
 
 /* ---------- 8. Toasts, storage warning & modal ---------- */
@@ -1086,12 +1152,15 @@ function showStorageWarning() {
 function toast(message, tone = "info") {
   const el = document.createElement("div");
   el.className = `toast ${tone}`;
+  el.setAttribute("role", tone === "error" ? "alert" : "status");
   el.innerHTML = `${icon(tone === "error" ? "i-alert" : tone === "success" ? "i-check" : "i-bell")}<span>${escapeHtml(message)}</span>`;
   $("toasts").appendChild(el);
   setTimeout(() => { el.classList.add("leaving"); setTimeout(() => el.remove(), 320); }, 3600);
 }
 
-function openModal(title, bodyHtml, buttons) {
+let modalOpener = null;
+function openModal(title, bodyHtml, buttons, { focusIndex = null } = {}) {
+  modalOpener = captureFocus();
   const dialog = $("modal");
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = bodyHtml;
@@ -1106,20 +1175,28 @@ function openModal(title, bodyHtml, buttons) {
     foot.appendChild(btn);
   });
   if (!dialog.open) dialog.showModal();
-  const first = $("modal-body").querySelector("input, select, button") || foot.querySelector(".btn-primary");
+  const first = focusIndex !== null
+    ? foot.children[focusIndex]
+    : $("modal-body").querySelector("input, select, button") || foot.querySelector(".btn-primary");
   if (first) first.focus();
 }
 function closeModal() {
   const dialog = $("modal");
   if (dialog.open) dialog.close();
+  // Native dialog usually restores focus to the opener, but the opener
+  // may have been re-created by a render in between; restore by
+  // descriptor if focus ended up on <body> and no new modal opened.
+  const opener = modalOpener;
+  setTimeout(() => { if (!$("modal").open) restoreFocus(opener); }, 0);
 }
 function confirmDialog(title, message, confirmLabel = "Confirm") {
   return new Promise((resolve) => {
     $("modal").addEventListener("close", () => resolve(false), { once: true });
+    // Focus Cancel, not the destructive confirm, so Enter is safe.
     openModal(title, `<p>${escapeHtml(message)}</p>`, [
       { label: "Cancel", onClick: () => { closeModal(); resolve(false); } },
       { label: confirmLabel, className: "btn-primary", onClick: () => { closeModal(); resolve(true); } },
-    ]);
+    ], { focusIndex: 0 });
   });
 }
 
@@ -1168,11 +1245,11 @@ function openModifierPicker(item) {
     <div style="display:flex;align-items:center;gap:14px">
       <span style="font-weight:700">Quantity</span>
       <span class="qty-stepper">
-        <button type="button" id="qty-dec" aria-label="Decrease quantity">−</button>
-        <span class="qty-val" id="qty-val">1</span>
-        <button type="button" id="qty-inc" aria-label="Increase quantity">+</button>
+        <button type="button" id="qty-dec" aria-label="Decrease quantity of ${escapeHtml(item.name)}">−</button>
+        <span class="qty-val" id="qty-val" aria-live="polite">1</span>
+        <button type="button" id="qty-inc" aria-label="Increase quantity of ${escapeHtml(item.name)}">+</button>
       </span>
-      <span style="margin-left:auto;font-weight:800;font-size:17px" id="line-total">${money(basePrice)}</span>
+      <span style="margin-left:auto;font-weight:800;font-size:17px" id="line-total" aria-live="polite">${money(basePrice)}</span>
     </div>`;
   const refreshTotal = () => {
     const extra = [...document.querySelectorAll(".mod-check:checked")]
@@ -1264,13 +1341,13 @@ function openPayment() {
   let method = "Card";
   openModal(`Pay Table ${check.table} — ${money(totals.total)}`, `
     <div class="pay-methods" role="group" aria-label="Payment method">
-      <button type="button" class="pay-method active" data-method="Card">Card</button>
-      <button type="button" class="pay-method" data-method="Cash">Cash</button>
+      <button type="button" class="pay-method active" data-method="Card" aria-pressed="true">Card</button>
+      <button type="button" class="pay-method" data-method="Cash" aria-pressed="false">Cash</button>
     </div>
     <label id="tendered-wrap" hidden>Amount tendered ($)
       <input id="tendered" type="number" min="0" step="0.01" inputmode="decimal" placeholder="${totals.total.toFixed(2)}">
     </label>
-    <p class="change-line" id="change-line" hidden></p>
+    <p class="change-line" id="change-line" aria-live="polite" hidden></p>
     <p class="hint">Subtotal ${money(totals.subtotal)} · Tax ${money(totals.tax)} · Tip ${money(totals.tip)}${totals.discount ? ` · Discount −${money(totals.discount)}` : ""}</p>
   `, [
     { label: "Cancel", onClick: closeModal },
@@ -1290,7 +1367,10 @@ function openPayment() {
   document.querySelectorAll(".pay-method").forEach((btn) => {
     btn.addEventListener("click", () => {
       method = btn.dataset.method;
-      document.querySelectorAll(".pay-method").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".pay-method").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
       $("tendered-wrap").hidden = method !== "Cash";
       $("change-line").hidden = method !== "Cash";
       if (method === "Cash") $("tendered").focus();
@@ -1348,7 +1428,7 @@ function closeCheck(method, tendered) {
   openModal("Check closed", `<pre style="font-family:var(--mono);font-size:13px;white-space:pre-wrap;margin:0">${escapeHtml(receipt)}</pre>`, [
     { label: "Done", onClick: closeModal },
     { label: "Print receipt", className: "btn-primary", onClick: () => printText(receipt) },
-  ]);
+  ], { focusIndex: 0 });
   toast(`Table ${check.table} closed — ${money(totals.total)} by ${method}.`, "success");
   if (purgedDemo) {
     audit(`Cleared ${purgedDemo} demo sample checks (first real check closed)`);
@@ -1401,13 +1481,21 @@ function submitItemForm(event) {
     available: $("available").checked,
     favorite: $("favorite").checked,
   };
-  if (!data.name) { toast("Item name is required.", "error"); $("name").focus(); return; }
+  const formError = (fieldId, message) => {
+    ["name", "price", "sku"].forEach((id) =>
+      $(id).toggleAttribute("aria-invalid", id === fieldId));
+    $("menu-form-hint").textContent = message;
+    toast(message, "error");
+    $(fieldId).focus();
+  };
+  if (!data.name) { formError("name", "Item name is required."); return; }
   if (!Number.isFinite(data.price) || data.price < 0) {
-    toast("Enter a valid price (0 or more).", "error"); $("price").focus(); return;
+    formError("price", "Enter a valid price (0 or more)."); return;
   }
   const skuClash = data.sku && state.items.some((i) =>
     i.sku === data.sku && String(i.id) !== String(id));
-  if (skuClash) { toast(`SKU ${data.sku} is already used by another item.`, "error"); $("sku").focus(); return; }
+  if (skuClash) { formError("sku", `SKU ${data.sku} is already used by another item.`); return; }
+  ["name", "price", "sku"].forEach((id) => $(id).removeAttribute("aria-invalid"));
 
   if (id) {
     const before = state.items.find((i) => String(i.id) === String(id));
@@ -1531,7 +1619,7 @@ function zReportText() {
 
 /* ---------- 11. Central action dispatch ---------- */
 const ACTIONS = {
-  "nav": (el) => setView(el.dataset.view),
+  "nav": (el) => setView(el.dataset.view, true),
   "modal-close": () => closeModal(),
   "dismiss-storage-warning": () => { $("storage-warning").hidden = true; },
 
@@ -1541,9 +1629,12 @@ const ACTIONS = {
     $("pin").value = "";
     if (!role) {
       audit("Failed login attempt");
+      $("pin").setAttribute("aria-invalid", "true");
       toast("That PIN isn't recognized. Demo PINs are listed in the project README.", "error");
+      $("pin").focus();
       return;
     }
+    $("pin").removeAttribute("aria-invalid");
     state.role = role;
     audit(`Logged in as ${role}`);
     render();
@@ -1815,15 +1906,51 @@ function bindEvents() {
     const handler = ACTIONS[el.dataset.action];
     if (handler) handler(el, event);
   });
-  // Keyboard activation for item cards (div[role=button])
+  // Keyboard support beyond native button activation (Enter/Space on
+  // item cards and tabs are native): roving-tabindex arrow navigation
+  // in the item grid, F toggles favorite on the focused card, and
+  // arrow/Home/End navigation between check tabs.
   document.addEventListener("keydown", (event) => {
-    const card = event.target.closest?.(".item-card");
-    if (card && (event.key === "Enter" || event.key === " ")
-        && event.target === card) {
+    if (event.key === "Enter" && event.target.id === "pin") { ACTIONS.login(); return; }
+
+    const tab = event.target.closest?.('[role="tab"]');
+    if (tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
       event.preventDefault();
-      ACTIONS["add-item"](card, event);
+      const tabs = [...document.querySelectorAll('#check-tabs [role="tab"]')];
+      const i = tabs.indexOf(tab);
+      const next = event.key === "Home" ? tabs[0]
+        : event.key === "End" ? tabs[tabs.length - 1]
+        : tabs[(i + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      if (next && next !== tab) {
+        ACTIONS["switch-check"](next, event); // automatic activation
+        document.querySelector(`#check-tabs [data-id="${next.dataset.id}"]`)?.focus();
+      }
+      return;
     }
-    if (event.key === "Enter" && event.target.id === "pin") ACTIONS.login();
+
+    const card = event.target.closest?.(".item-card");
+    if (!card || event.target !== card) return;
+    if (event.key.toLowerCase() === "f" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      const fav = card.closest(".item-card-wrap")?.querySelector(".fav-btn");
+      if (fav) ACTIONS["toggle-fav"](fav, event);
+      return;
+    }
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const cards = [...document.querySelectorAll("#order-grid .item-card")];
+    const i = cards.indexOf(card);
+    // Column count from layout: cards sharing the first card's offsetTop.
+    const cols = Math.max(1, cards.filter((c) => c.offsetTop === cards[0].offsetTop).length);
+    const target = event.key === "Home" ? 0
+      : event.key === "End" ? cards.length - 1
+      : i + (event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1
+        : event.key === "ArrowDown" ? cols : -cols);
+    const next = cards[Math.min(cards.length - 1, Math.max(0, target))];
+    if (next) {
+      cards.forEach((c) => { c.tabIndex = c === next ? 0 : -1; });
+      next.focus();
+    }
   });
 
   $("order-search").addEventListener("input", (e) => {

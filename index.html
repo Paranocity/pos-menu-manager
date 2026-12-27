@@ -9,6 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1220'/%3E%3Cpath d='M9 23V9h7a5 5 0 0 1 0 10h-7' stroke='%2338bdf8' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
+<a class="skip-link" href="#content">Skip to main content</a>
 
 <!-- Inline SVG icon sprite (no external assets) -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -61,13 +62,13 @@
     <!-- ===== Top bar ===== -->
     <header class="topbar">
       <div class="topbar-title">
-        <h1 id="view-title">Dashboard</h1>
+        <h1 id="view-title" tabindex="-1">Dashboard</h1>
         <p id="view-subtitle">Today at a glance</p>
       </div>
       <div class="topbar-tools">
-        <span class="clock" id="clock" aria-label="Current time"></span>
+        <span class="clock" id="clock"></span>
         <span class="pill" id="happy-pill"></span>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-happy" id="happy-btn">Happy hour</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-happy" id="happy-btn" aria-label="Override happy hour">Happy hour</button>
         <div class="auth" id="auth-box">
           <span class="pill pill-role" id="role-pill">Guest</span>
           <label class="sr-only" for="pin">Staff PIN</label>
@@ -78,7 +79,7 @@
       </div>
     </header>
 
-    <main class="content" id="content">
+    <main class="content" id="content" tabindex="-1">
 
       <!-- Storage-failure warning: shown by app.js when a localStorage
            write fails; dismissible, reappears on the next failure. -->
@@ -136,12 +137,13 @@
         <article class="card">
           <div class="card-head"><h2>Recent closed checks</h2>
             <button type="button" class="btn btn-ghost btn-sm" data-action="nav" data-view="reports">View reports</button></div>
-          <div class="table-wrap" id="dash-recent"></div>
+          <div class="table-wrap" id="dash-recent" tabindex="0" aria-label="Recent closed checks table"></div>
         </article>
       </section>
 
       <!-- ===== Order ===== -->
       <section class="view" id="view-order" aria-label="Order taking" hidden>
+        <a class="skip-link skip-link-inline" href="#check-panel">Skip to guest check &amp; payment</a>
         <div class="order-layout">
           <div class="order-menu">
             <div class="toolbar">
@@ -160,11 +162,13 @@
             </div>
             <div class="chip-row" id="order-cats" role="group" aria-label="Filter by category"></div>
             <div class="combo-row" id="combo-row" aria-label="Combo meals"></div>
+            <p class="hint keyboard-hint">Keyboard: arrow keys move between items, Enter adds, F toggles favorite.</p>
+            <span class="sr-only" id="order-results" aria-live="polite"></span>
             <div class="item-grid" id="order-grid"></div>
           </div>
 
-          <aside class="check-panel card" aria-label="Guest check">
-            <div class="check-tabs" id="check-tabs" role="tablist" aria-label="Open checks"></div>
+          <aside class="check-panel card" id="check-panel" tabindex="-1" aria-label="Guest check">
+            <div class="check-tabs" id="check-tabs"></div>
             <div class="check-meta">
               <label>Table #
                 <input id="table-num" type="number" min="1" max="999" inputmode="numeric">
@@ -176,7 +180,7 @@
                 <input id="guest-count" type="number" min="1" max="50" inputmode="numeric">
               </label>
             </div>
-            <div class="check-lines" id="check-lines"></div>
+            <div class="check-lines" id="check-lines" role="tabpanel" aria-label="Items on the active check" tabindex="0"></div>
             <div class="check-adjust">
               <label>Tip
                 <select id="tip">
@@ -255,7 +259,7 @@
                 <button type="submit" class="btn btn-primary" id="save-btn">Add item</button>
                 <button type="button" class="btn btn-ghost" id="cancel-btn" data-action="cancel-edit" hidden>Cancel edit</button>
               </div>
-              <p class="hint" id="menu-form-hint"></p>
+              <p class="hint" id="menu-form-hint" aria-live="polite"></p>
             </form>
           </article>
 
@@ -280,8 +284,8 @@
                 <option>Drinks</option><option>Desserts</option><option>Breakfast</option>
               </select>
             </div>
-            <p class="summary-line" id="summary"></p>
-            <div class="table-wrap">
+            <p class="summary-line" id="summary" aria-live="polite"></p>
+            <div class="table-wrap" tabindex="0" aria-label="Menu items table">
               <table class="data-table">
                 <thead><tr>
                   <th scope="col">Item</th><th scope="col" class="col-secondary">Category</th><th scope="col" class="num">Price</th>
@@ -303,7 +307,7 @@
       <section class="view" id="view-kitchen" aria-label="Kitchen display" hidden>
         <div class="toolbar">
           <div class="chip-row" id="kitchen-stations" role="group" aria-label="Filter by station"></div>
-          <span class="toolbar-note" id="kitchen-summary"></span>
+          <span class="toolbar-note" id="kitchen-summary" aria-live="polite"></span>
         </div>
         <div class="kitchen-board" id="kitchen-board"></div>
       </section>
@@ -315,7 +319,7 @@
             <button type="button" data-action="report-scope" data-scope="today">Today</button>
             <button type="button" data-action="report-scope" data-scope="all">All time</button>
           </div>
-          <span class="toolbar-note" id="report-note"></span>
+          <span class="toolbar-note" id="report-note" aria-live="polite"></span>
         </div>
         <div class="kpi-grid" id="report-kpis"></div>
         <div class="grid-2">
@@ -379,7 +383,7 @@
               </div>
               <p class="hint">Happy hour applies to Drinks and Appetizers. Outlet pricing: Café ×1.00, Steakhouse ×1.15, Bar ×0.90.</p>
               <button type="submit" class="btn btn-primary">Save settings</button>
-              <p class="hint" id="settings-hint"></p>
+              <p class="hint" id="settings-hint" aria-live="polite"></p>
             </form>
           </article>
 
@@ -411,7 +415,7 @@
             <button type="button" class="btn btn-ghost btn-sm" data-action="export-reorder">Export reorder list</button>
           </div>
           <div id="reorder-summary"></div>
-          <div class="table-wrap" id="inventory-wrap"></div>
+          <div class="table-wrap" id="inventory-wrap" tabindex="0" aria-label="Inventory table"></div>
         </article>
 
         <article class="card">
@@ -440,7 +444,7 @@
   <div class="modal-foot" id="modal-foot"></div>
 </dialog>
 
-<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+<div class="toasts" id="toasts"></div>
 <div id="print-area" aria-hidden="true"></div>
 
 <script src="app.js"></script>
