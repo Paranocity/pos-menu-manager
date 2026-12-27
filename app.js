@@ -57,8 +57,16 @@ const SAMPLE = [
   { id: 55, name: "Bloody Mary", category: "Drinks", price: 11.99, sku: "DRK-008", available: true },
 ];
 
-const KEY = "pos-menu-items-v2";
-let items = load();
+const KEY = "pos-menu-items-v3";
+const DEFAULT_MODIFIERS = {
+  Entrees: "Add cheese +1.50, No onions, Extra sauce +0.75",
+  Breakfast: "Eggs scrambled, Eggs over easy, Extra bacon +3.00",
+  Appetizers: "Extra ranch +0.50, Spicy",
+  Sides: "Extra crispy, No salt",
+  Drinks: "No ice, Extra ice, Refill",
+  Desserts: "Add ice cream +2.50, Warm it up",
+};
+let items = load().map(i => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", ...i }));
 
 const $ = (id) => document.getElementById(id);
 const form = $("item-form");
@@ -91,7 +99,7 @@ function render() {
 
   $("items-body").innerHTML = visible.map((item) => `
     <tr>
-      <td>${escapeHtml(item.name)}</td>
+      <td>${escapeHtml(item.name)}${item.modifiers ? `<div class="mods">${escapeHtml(item.modifiers)}</div>` : ""}</td>
       <td>${escapeHtml(item.category)}</td>
       <td>${money(item.price)}</td>
       <td>${escapeHtml(item.sku || "-")}</td>
@@ -107,6 +115,27 @@ function render() {
   $("count").textContent = `(${visible.length} of ${items.length})`;
   const avg = items.length ? items.reduce((sum, i) => sum + Number(i.price), 0) / items.length : 0;
   $("summary").textContent = `${items.filter(i => i.available).length} available • Average price ${money(avg)}`;
+  renderDashboard(avg);
+}
+
+function renderDashboard(avg) {
+  const available = items.filter(i => i.available).length;
+  const cats = {};
+  items.forEach(i => { cats[i.category] = (cats[i.category] || 0) + 1; });
+  const topCat = Object.entries(cats).sort((a,b) => b[1]-a[1])[0];
+  const stats = [
+    ["Total Items", items.length],
+    ["Available", available],
+    ["86'd", items.length - available],
+    ["Average Price", money(avg)],
+    ["Categories", Object.keys(cats).length],
+    ["Largest Category", topCat ? `${topCat[0]} (${topCat[1]})` : "-"],
+  ];
+  $("stats").innerHTML = stats.map(([label, value]) =>
+    `<div class="stat"><div class="stat-value">${value}</div><div class="stat-label">${label}</div></div>`).join("");
+  const max = Math.max(1, ...Object.values(cats));
+  $("chart").innerHTML = Object.entries(cats).sort((a,b) => b[1]-a[1]).map(([cat, n]) =>
+    `<div class="bar-row"><span class="bar-label">${escapeHtml(cat)}</span><span class="bar-track"><span class="bar" style="width:${Math.round(n/max*100)}%"></span></span><span class="bar-count">${n}</span></div>`).join("");
 }
 
 function escapeHtml(text) {
@@ -124,6 +153,7 @@ form.addEventListener("submit", (event) => {
     price: Number($("price").value),
     sku: $("sku").value.trim().toUpperCase(),
     available: $("available").checked,
+    modifiers: $("modifiers").value.trim(),
   };
   if (!data.name || Number.isNaN(data.price)) return;
 
@@ -155,6 +185,7 @@ window.editItem = function (id) {
   $("price").value = item.price;
   $("sku").value = item.sku || "";
   $("available").checked = item.available;
+  $("modifiers").value = item.modifiers || "";
   $("form-title").textContent = `Edit: ${item.name}`;
   $("save-btn").textContent = "Save Changes";
   $("cancel-btn").hidden = false;
@@ -181,15 +212,15 @@ $("filter-category").addEventListener("change", render);
 
 $("reset-btn").addEventListener("click", () => {
   if (!confirm("Reset to the sample menu?")) return;
-  items = [...SAMPLE];
+  items = SAMPLE.map(i => ({ modifiers: DEFAULT_MODIFIERS[i.category] || "", ...i }));
   save();
   resetForm();
   render();
 });
 
 $("export-btn").addEventListener("click", () => {
-  const rows = [["Name", "Category", "Price", "SKU", "Available"],
-    ...items.map((i) => [i.name, i.category, Number(i.price).toFixed(2), i.sku || "", i.available ? "Yes" : "No"])];
+  const rows = [["Name", "Category", "Price", "SKU", "Available", "Modifiers"],
+    ...items.map((i) => [i.name, i.category, Number(i.price).toFixed(2), i.sku || "", i.available ? "Yes" : "No", i.modifiers || ""])];
   const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\n");
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));

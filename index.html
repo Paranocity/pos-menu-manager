@@ -14,6 +14,12 @@
 
 <main>
   <section class="card">
+    <h2>Dashboard</h2>
+    <div class="stats" id="stats"></div>
+    <h3>Items by Category</h3>
+    <div id="chart"></div>
+  </section>
+  <section class="card">
     <h2 id="form-title">Add Menu Item</h2>
     <form id="item-form">
       <input type="hidden" id="item-id">
@@ -27,6 +33,7 @@
           <option>Sides</option>
           <option>Drinks</option>
           <option>Desserts</option>
+          <option>Breakfast</option>
         </select>
       </label>
       <label>Price ($)
@@ -34,6 +41,9 @@
       </label>
       <label>SKU / PLU
         <input id="sku" placeholder="e.g. ENT-001">
+      </label>
+      <label>Modifiers (comma separated, +$ optional)
+        <input id="modifiers" placeholder="e.g. Add cheese +1.50, No onions, Medium rare">
       </label>
       <label class="check">
         <input id="available" type="checkbox" checked> Available
@@ -62,6 +72,7 @@
         <option>Sides</option>
         <option>Drinks</option>
         <option>Desserts</option>
+        <option>Breakfast</option>
       </select>
     </div>
     <table>
