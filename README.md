@@ -25,6 +25,11 @@ Guests (no login) can browse the menu and build a check; payment and
 kitchen firing ask for a login. The PIN values live only in this
 README — the app UI itself never prints them.
 
+> **Demo only — not security:** these PINs are hardcoded in `app.js`
+> for demonstration. Anyone who can view the source can see them, and
+> the roles only gate buttons in your own browser; they are not
+> authentication and protect nothing. Never reuse a real PIN here.
+
 ## Views
 
 - **Dashboard** — revenue today, average check, open checks, tips, 86'd
@@ -74,6 +79,13 @@ checks, kitchen tickets, settings and Z-reports persist across reloads.
 CSV import understands quoted fields (commas inside modifiers work),
 maps columns by header name, and skips duplicate SKUs.
 
+Corrupted or hand-edited storage values (wrong types, non-arrays,
+non-object entries) fall back to defaults instead of blanking the app.
+If a save fails because storage is full or blocked (e.g. private
+browsing), a persistent warning banner appears — dismissible, but it
+returns on the next failed save — prompting a menu/sales CSV export,
+since unsaved changes live only in memory for that session.
+
 **Demo sales:** on first load, if there is no sales history at all, the
 app seeds a clearly-labeled week of sample closed checks (marked
 "Demo data" on the Dashboard and `demo: true` on each record) so the
@@ -96,6 +108,20 @@ python3 -m http.server 8000
 
 Deployed as a static site on GitHub Pages.
 
+## Tests
+
+The pure logic (pricing, happy hour, outlets, CSV, legacy-record
+migration, analytics, corrupted-storage guards) is covered by
+zero-dependency unit tests using Node's built-in test runner:
+
+```bash
+node --check app.js   # syntax check
+node --test           # runs tests/app.test.js
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs both on every push
+and pull request with Node 20.
+
 ## Tech
 
 - HTML, CSS (custom-property design system, responsive app shell),
@@ -111,3 +137,9 @@ Deployed as a static site on GitHub Pages.
 
 Binyam Dirar — technology support / operations, POS and digital menu
 systems experience (Boyd Gaming).
+
+## License
+
+There is no `LICENSE` file in this repository and no license is
+granted. All rights are reserved by the author; please ask before
+reusing the code.

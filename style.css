@@ -212,6 +212,19 @@ button, input, select { font: inherit; color: inherit; }
 .demo-banner .btn { flex: none; }
 .demo-banner[hidden] { display: none; }
 
+/* Storage-failure warning (persistent until dismissed; any view) */
+.storage-warning {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: #fff5f5; border: 1px solid var(--red-100);
+  border-left: 4px solid var(--red-700);
+  border-radius: var(--radius); padding: 12px 16px; margin-bottom: 18px;
+  box-shadow: var(--shadow-sm);
+}
+.storage-warning .icon { color: var(--red-700); width: 20px; height: 20px; }
+.storage-warning p { flex: 1; min-width: min(280px, 100%); font-size: 13.5px; color: var(--ink-800); }
+.storage-warning .btn-row { flex: none; }
+.storage-warning[hidden] { display: none; }
+
 /* KPI cards */
 .kpi-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr));

@@ -80,6 +80,21 @@
 
     <main class="content" id="content">
 
+      <!-- Storage-failure warning: shown by app.js when a localStorage
+           write fails; dismissible, reappears on the next failure. -->
+      <div class="storage-warning" id="storage-warning" role="alert" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+        <p><strong>Changes could not be saved.</strong> Browser storage is full or
+          blocked, so recent changes are kept only in memory for this session and
+          will be lost on reload. Export a CSV backup now, then free up storage
+          or leave private browsing.</p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="export-menu">Export menu CSV</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="export-sales">Export sales CSV</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="dismiss-storage-warning">Dismiss</button>
+        </div>
+      </div>
+
       <!-- ===== Dashboard ===== -->
       <section class="view" id="view-dashboard" aria-label="Dashboard">
         <div class="demo-banner" id="demo-banner" hidden>

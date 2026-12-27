@@ -167,7 +167,10 @@ const timeAgo = (iso) => {
 
 /* ---------- 3. Storage + migration ---------- */
 // Safe adapter: no-ops outside the browser so pure logic can be
-// required and tested in Node.
+// required and tested in Node. write() reports success/failure so a
+// full/blocked localStorage never silently loses data: on failure in
+// the browser it surfaces the persistent storage warning banner
+// (showStorageWarning, section 8) prompting a CSV export.
 const store = {
   read(key, fallback) {
     try {
@@ -178,13 +181,45 @@ const store = {
   },
   write(key, value) {
     try {
-      if (typeof localStorage !== "undefined") localStorage.setItem(key, JSON.stringify(value));
-    } catch { /* storage full / private mode: app keeps working in memory */ }
+      if (typeof localStorage === "undefined") return false;
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      // Storage full / private mode / blocked: app keeps working in
+      // memory, but the user is told their changes are not saved.
+      if (typeof document !== "undefined") showStorageWarning();
+      return false;
+    }
   },
 };
 
+// Shape guards for persisted data: a corrupted or hand-edited value
+// (wrong type, non-array, non-object entries) must fall back to
+// defaults instead of blanking the app.
+const isRecord = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const asArray = (value) => (Array.isArray(value) ? value : []);
+// Settings: keep only known keys with sane types, defaults otherwise.
+function normalizeSettings(saved) {
+  const src = isRecord(saved) ? saved : {};
+  const num = (value, fallback) =>
+    Number.isFinite(Number(value)) && value !== null && value !== undefined && value !== ""
+      ? Number(value) : fallback;
+  return {
+    taxRate: clamp(num(src.taxRate, DEFAULT_SETTINGS.taxRate), 0, 25),
+    happyStart: clamp(Math.trunc(num(src.happyStart, DEFAULT_SETTINGS.happyStart)), 0, 23),
+    happyEnd: clamp(Math.trunc(num(src.happyEnd, DEFAULT_SETTINGS.happyEnd)), 0, 23),
+    happyDiscount: clamp(num(src.happyDiscount, DEFAULT_SETTINGS.happyDiscount), 0, 90),
+    lowStock: clamp(Math.trunc(num(src.lowStock, DEFAULT_SETTINGS.lowStock)), 0, 100),
+    lastZAt: typeof src.lastZAt === "string" ? src.lastZAt : null,
+  };
+}
+
 // Fill in fields older saves may lack; never overwrite user values.
-function normalizeItem(item, idx = 0) {
+// Non-object entries (null, string, number, array) become a safe
+// default item instead of throwing during load.
+function normalizeItem(rawItem, idx = 0) {
+  const item = isRecord(rawItem) ? rawItem : {};
   const category = CATEGORIES.includes(item.category) ? item.category : (item.category || "Entrees");
   return {
     id: item.id ?? uid(),
@@ -214,7 +249,8 @@ function loadItems() {
 // richer shape without inventing money detail we don't have: legacy
 // lines carry qty but no price/category, and tax/tip stay null so
 // reports can flag them as pre-upgrade records.
-function normalizeSale(sale) {
+function normalizeSale(rawSale) {
+  const sale = isRecord(rawSale) ? rawSale : {};
   if (Array.isArray(sale.lines)) return sale;
   const names = Array.isArray(sale.items) ? sale.items : [];
   return {
@@ -232,16 +268,43 @@ function normalizeAudit(entry) {
   if (entry && typeof entry === "object") return entry;
   return { at: null, role: "—", msg: String(entry) };
 }
+// Open checks / kitchen tickets: keep every saved field, but repair
+// the shapes renderers rely on (lines/items arrays, known outlet).
+// Non-object entries are dropped by the caller via the null return.
+function normalizeCheck(rawCheck) {
+  if (!isRecord(rawCheck)) return null;
+  return {
+    ...rawCheck,
+    id: rawCheck.id ?? uid(),
+    table: rawCheck.table ?? 1,
+    server: rawCheck.server || "",
+    guests: rawCheck.guests ?? 2,
+    outlet: OUTLETS[rawCheck.outlet] ? rawCheck.outlet : "cafe",
+    lines: asArray(rawCheck.lines),
+    tipPct: rawCheck.tipPct ?? 18,
+    discountPct: rawCheck.discountPct ?? 0,
+    split: rawCheck.split ?? 1,
+    voidTotal: rawCheck.voidTotal ?? 0,
+    comped: rawCheck.comped === true,
+    createdAt: rawCheck.createdAt || new Date().toISOString(),
+  };
+}
+function normalizeTicket(rawTicket) {
+  if (!isRecord(rawTicket)) return null;
+  return { ...rawTicket, items: asArray(rawTicket.items) };
+}
 
 /* ---------- 4. State ---------- */
 const state = {
   items: loadItems(),
-  sales: (store.read(KEYS.sales, []) || []).map(normalizeSale),
-  audit: (store.read(KEYS.audit, []) || []).map(normalizeAudit),
-  checks: store.read(KEYS.checks, []) || [],
-  kitchen: store.read(KEYS.kitchen, []) || [],
-  settings: { ...DEFAULT_SETTINGS, ...(store.read(KEYS.settings, {}) || {}) },
-  zreports: store.read(KEYS.zreports, []) || [],
+  // Every persisted collection is Array.isArray-guarded: corrupted or
+  // non-array storage falls back to empty/defaults, never a crash.
+  sales: asArray(store.read(KEYS.sales, [])).map(normalizeSale),
+  audit: asArray(store.read(KEYS.audit, [])).map(normalizeAudit),
+  checks: asArray(store.read(KEYS.checks, [])).map(normalizeCheck).filter(Boolean),
+  kitchen: asArray(store.read(KEYS.kitchen, [])).map(normalizeTicket).filter(Boolean),
+  settings: normalizeSettings(store.read(KEYS.settings, {})),
+  zreports: asArray(store.read(KEYS.zreports, [])).filter(isRecord),
   role: "Guest",
   happyOverride: null, // null = follow the clock
   view: "dashboard",
@@ -478,8 +541,9 @@ function purgeDemoSales(reason) {
   const count = state.sales.filter((s) => s.demo).length;
   if (!count) return 0;
   state.sales = state.sales.filter((s) => !s.demo);
+  const seededFlag = store.read(KEYS.demoSeeded, {});
   store.write(KEYS.demoSeeded, {
-    ...(store.read(KEYS.demoSeeded, {}) || {}),
+    ...(isRecord(seededFlag) ? seededFlag : {}),
     clearedAt: new Date().toISOString(), reason,
   });
   persist.sales();
@@ -1012,7 +1076,13 @@ function setView(view) {
   $("content").scrollIntoView({ block: "start" });
 }
 
-/* ---------- 8. Toasts & modal ---------- */
+/* ---------- 8. Toasts, storage warning & modal ---------- */
+// Persistent (not a toast): shown on every failed store.write until
+// dismissed, and reappears on the next failure after a dismissal.
+function showStorageWarning() {
+  const banner = $("storage-warning");
+  if (banner) banner.hidden = false;
+}
 function toast(message, tone = "info") {
   const el = document.createElement("div");
   el.className = `toast ${tone}`;
@@ -1463,6 +1533,7 @@ function zReportText() {
 const ACTIONS = {
   "nav": (el) => setView(el.dataset.view),
   "modal-close": () => closeModal(),
+  "dismiss-storage-warning": () => { $("storage-warning").hidden = true; },
 
   "login": () => {
     const pin = $("pin").value.trim();
@@ -1846,7 +1917,9 @@ if (typeof document !== "undefined") {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     SAMPLE, DEFAULT_SETTINGS, round2, clamp, money, escapeHtml,
-    normalizeItem, normalizeSale, normalizeAudit, isHappyHour,
-    priceFor, parseModifiers, computeTotals, summarize, parseCSV, toCSV, buildDemoSales,
+    store, isRecord, asArray, normalizeSettings,
+    normalizeItem, normalizeSale, normalizeAudit, normalizeCheck, normalizeTicket,
+    isHappyHour, priceFor, parseModifiers, computeTotals, summarize,
+    parseCSV, toCSV, buildDemoSales,
   };
 }
